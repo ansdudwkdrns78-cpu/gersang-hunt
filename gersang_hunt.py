@@ -268,8 +268,11 @@ class App:
         if not self.settings.get("size_reset_330"):     # v3.3.0에서 전체 크기를 줄였으므로 예전에 저장한 큰 창 크기는 한 번 초기화
             self.settings.pop("size", None)
             self.settings["size_reset_330"] = True
+        if not self.settings.get("size_reset_340"):     # v3.4.0 배치 변경(윗줄 4칸) → 저장된 창 크기 한 번 초기화
+            self.settings.pop("size", None)
+            self.settings["size_reset_340"] = True
         size = self.settings.get("size")
-        self.root.minsize(400, 190)
+        self.root.minsize(560, 170)
         if size:
             self.root.geometry(f"{size[0]}x{size[1]}+{pos[0]}+{pos[1]}")
         else:
@@ -329,21 +332,21 @@ class App:
         outer.pack(fill="both", expand=True)
         self._draggable(outer)
 
-        # 2x2 격자: 같은 줄의 왼쪽·오른쪽 칸 높이가 항상 같게 맞춰짐
-        #  (0,0) 사냥 경과 시간   | (0,1) 누적 수익
-        #  (1,0) 완료전투·평균    | (1,1) 획득 전리품 목록
-        # 좌상: 사냥 경과 시간
+        # 배치 (v3.4.0)
+        #  윗줄 : 사냥 경과 시간 | 누적 수익 | 완료 전투 | 평균 전투 시간   ← 높이 같음
+        #  아랫줄: 획득 전리품 목록 (가로 전체)                               ← 전리품이 늘면 이 칸만 커짐
+        # 사냥 경과 시간
         p = self._panel(outer, "사냥 경과 시간")
         p.grid(row=0, column=0, sticky="nsew")
         body = tk.Frame(p, bg=PANEL)
         body.pack(expand=True)                     # 칸이 커져도 내용은 세로 가운데
         self._draggable(body)
         row = tk.Frame(body, bg=PANEL)
-        row.pack(fill="x", padx=10, pady=(0, 4))
+        row.pack(fill="x", padx=8, pady=(0, 2))
         self.lb_time = tk.Label(row, text="00:00:00", bg=PANEL, fg=TEXT, font=F(17, True))
         self.lb_time.pack(side="left")
         side = tk.Frame(row, bg=PANEL)
-        side.pack(side="left", padx=(12, 0))
+        side.pack(side="left", padx=(8, 0))
         self.lb_btime = self._kv(side, "전투")
         self.lb_ntime = self._kv(side, "비전투")
         self._draggable(row, self.lb_time, side)
@@ -351,13 +354,11 @@ class App:
         self.lb_clock.pack(pady=(0, 4))
         self._draggable(self.lb_clock)
 
-        # 좌하: 완료 전투 / 평균 전투 시간
-        bottom = tk.Frame(outer, bg=BG)
-        bottom.grid(row=1, column=0, sticky="nsew", pady=(4, 0))
-        p1 = self._panel(bottom, "완료 전투")
-        p2 = self._panel(bottom, "평균 전투 시간")
-        p1.pack(side="left", fill="both", expand=True)
-        p2.pack(side="left", fill="both", expand=True, padx=(4, 0))
+        # 완료 전투 / 평균 전투 시간 (윗줄 3·4번째)
+        p1 = self._panel(outer, "완료 전투")
+        p2 = self._panel(outer, "평균 전투 시간")
+        p1.grid(row=0, column=2, sticky="nsew", padx=(4, 0))
+        p2.grid(row=0, column=3, sticky="nsew", padx=(4, 0))
         b1, self.lb_battles, u1 = self._bignum(p1)
         u1.config(text="회")
         b1.pack(expand=True, anchor="s")
@@ -371,7 +372,7 @@ class App:
         for w in (p1, self.lb_battles):
             w.bind("<Button-3>", self._battle_menu)
 
-        # 우상: 누적 수익
+        # 누적 수익 (윗줄 2번째)
         p = self._panel(outer, "누적 수익")
         p.grid(row=0, column=1, sticky="nsew", padx=(4, 0))
         pbody = tk.Frame(p, bg=PANEL)
@@ -398,12 +399,12 @@ class App:
         self.lb_yuk.pack(side="left")
         self._draggable(split, self.lb_sang, self.lb_yuk)
         self.lb_profit_sub = tk.Label(pbody, text=" ", bg=PANEL, fg=RED, font=F(8, True))
-        self.lb_profit_sub.pack(pady=(0, 4))
+        self.lb_profit_sub.pack(pady=(0, 3))
         self._draggable(row, ico)
 
-        # 우하: 획득 전리품 목록
+        # 획득 전리품 목록 (아랫줄 전체)
         p = self._panel(outer)
-        p.grid(row=1, column=1, sticky="nsew", padx=(4, 0), pady=(4, 0))
+        p.grid(row=1, column=0, columnspan=4, sticky="nsew", pady=(4, 0))
         head = tk.Frame(p, bg=PANEL)
         head.pack(fill="x", pady=(3, 0))
         tk.Label(head, text="획득 전리품 목록", bg=PANEL, fg=TEXT, font=F(9, True)).pack(side="left", padx=(8, 0))
@@ -422,10 +423,11 @@ class App:
         self._chip_widgets = []
         self._chip_sig = None
 
-        outer.columnconfigure(0, minsize=200, uniform="col", weight=1)   # 좌우 칸 폭도 같게 (창을 늘리면 같이 늘어남)
-        outer.columnconfigure(1, minsize=200, uniform="col", weight=1)
-        outer.rowconfigure(0, weight=1, uniform="row")   # 위·아래 칸 높이도 같게 (늘리고 줄여도 같은 비율)
-        outer.rowconfigure(1, weight=1, uniform="row")
+        # 창을 늘리고 줄이면 같은 비율로 (사냥 경과 시간·누적 수익 : 완료 전투·평균 = 3 : 2)
+        for col, (w, mn) in enumerate([(3, 200), (3, 170), (2, 92), (2, 100)]):
+            outer.columnconfigure(col, weight=w, minsize=mn)
+        outer.rowconfigure(0, weight=0)    # 윗줄은 내용 높이만큼
+        outer.rowconfigure(1, weight=1)    # 남는 높이는 전리품 칸이 사용
 
         # 하단 버튼 바
         bar = tk.Frame(self.root, bg=BG)               # 버튼 한 줄 (창을 줄여도 잘리지 않게 맨 아래 먼저 배치)
