@@ -41,12 +41,14 @@ class WinOcr:
         except Exception:
             self.pil = False
 
-    def _prep(self, buf, w, h, scale, invert):
+    def _prep(self, buf, w, h, scale, invert, color=None, tol=60):
         if not self.pil:
             return buf, w, h
-        from PIL import Image, ImageOps
+        from PIL import Image, ImageChops, ImageOps
         img = Image.frombuffer("RGBA", (w, h), buf, "raw", "BGRA", 0, 1).convert("RGB")
-        if invert:
+        if color:
+            img = color_mask(img, color, tol)       # 지정한 글자색만 검은 글씨로, 나머지는 흰 바탕
+        elif invert:
             img = ImageOps.invert(img)
         if scale > 1:
             img = img.resize((w * scale, h * scale), Image.LANCZOS)
@@ -66,15 +68,24 @@ class WinOcr:
         res = await self.engine.recognize_async(sb)
         return [ln.text for ln in res.lines]
 
-    def read(self, rect, scale=2, invert=False):
+    def read(self, rect, scale=3, invert=False, color=None, tol=60):
         if not self.ok:
             return None
         x, y, w, h = rect
         buf = grab(x, y, w, h)
         if not buf:
             return None
-        data, w2, h2 = self._prep(buf, w, h, scale, invert)
+        data, w2, h2 = self._prep(buf, w, h, scale, invert, color, tol)
         return asyncio.run(self._recognize(data, w2, h2))
+
+
+def color_mask(img, color, tol=60):
+    """RGB 이미지에서 color 와 비슷한(채널별 차이 < tol) 픽셀만 검정, 나머지 흰색 (numpy 없이 Pillow만)"""
+    from PIL import Image, ImageChops
+    diff = ImageChops.difference(img, Image.new("RGB", img.size, tuple(color)))
+    r, g, b = diff.split()
+    m = ImageChops.lighter(r, ImageChops.lighter(g, b))
+    return m.point(lambda v: 0 if v < tol else 255).convert("RGB")
 
 
 # ---------------------------------------------------------------- 새 줄 골라내기

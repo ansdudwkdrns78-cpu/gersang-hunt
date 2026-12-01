@@ -136,7 +136,8 @@ class Session:
         self.loot = {}             # name -> qty
         self.started_at = None     # 사냥 시작 시각 (날짜 포함, 처음 시작한 때)
         self.ended_at = None       # 사냥 종료 시각 (마지막으로 멈춘 때, 진행 중이면 None)
-        self.last_battle_end = None  # 마지막 전투 종료 monotonic (자동 종료 판단용)
+        self.last_battle_end = None  # 마지막 전투 종료 monotonic (자동 종료 판단용, 사냥 시작 때도 갱신)
+        self.last_done = None        # 실제로 전투가 끝난 시각 monotonic (전리품 인식 유예시간용)
 
     # --- 시간 계산
     def _now(self):
@@ -214,6 +215,7 @@ class Session:
             self.battles += 1
             self.last_battle = self.battle_acc - getattr(self, "_battle_start_acc", 0.0)
             self.last_battle_end = now
+            self.last_done = now
 
     def battle_start(self):
         if not self.battle_active:

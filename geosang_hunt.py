@@ -20,7 +20,7 @@ from collections import deque
 import updater
 from ocr import LineTracker, LootParser, WinOcr
 from version import REPO, VERSION
-from detect import (Detector, WindowRegistry, capture_thumb, client_rect, root_window_at, set_dpi_aware,
+from detect import (Detector, WindowRegistry, capture_thumb, client_rect, grab, root_window_at, set_dpi_aware,
                     to_relative, virtual_screen, window_pid)
 from core import (PriceDB, Session, append_log, fmt_hms, fmt_money, fmt_money_short,
                   load_json, save_json)
@@ -72,7 +72,9 @@ DEFAULT_SETTINGS = {
     "loot_ocr": {
         "enabled": True,
         "interval": 1.0,       # 초
-        "scale": 2,            # 글자가 작으면 확대해서 인식
+        "scale": 3,            # 글자를 3배로 키워서 인식 (작은 게임 글씨는 키울수록 정확)
+        "battle_only": True,   # 전투 중에만 인식
+        "grace_sec": 10,       # 전투가 끝난 뒤에도 이만큼(초)은 계속 인식 (전투 끝날 때 뜨는 획득 메시지용)
         "keywords": ["획득", "얻었", "얻음"],   # 이 말이 들어간 줄만 전리품으로 봄
         "clients": {},         # "0": {"rel":[x,y,w,h] 거상 창 안 좌표, "invert": false}
     },
@@ -156,6 +158,8 @@ class App:
         self.settings["hotkeys"] = {**DEFAULT_SETTINGS["hotkeys"], **self.settings.get("hotkeys", {})}
         self.settings["detect"] = {**DEFAULT_SETTINGS["detect"], **self.settings.get("detect", {})}
         self.settings["loot_ocr"] = {**DEFAULT_SETTINGS["loot_ocr"], **self.settings.get("loot_ocr", {})}
+        if self.settings["loot_ocr"].get("scale", 3) < 3:     # 예전 기본값(2배) → 3배
+            self.settings["loot_ocr"]["scale"] = 3
         self.db = PriceDB(P_PRICES)
         self.recent = []
         self.defaults = self._load_defaults()
@@ -632,6 +636,9 @@ class App:
                 entry["detect"] = {k: det_u[k] for k in ("rel", "battle", "field") if det_u.get(k)}
             if ocr_u.get("rel"):
                 entry["loot_ocr"] = {"rel": ocr_u["rel"], "invert": bool(ocr_u.get("invert"))}
+                if ocr_u.get("text_color"):
+                    entry["loot_ocr"]["text_color"] = ocr_u["text_color"]
+                    entry["loot_ocr"]["tol"] = int(ocr_u.get("tol", 60))
             saved.append(f"{self.sessions[i].name} ({size})")
         if not saved:
             messagebox.showinfo(APP_NAME, "저장할 영역이 없어요.\n거상 창을 켠 상태에서 전투 감지·전리품 인식 영역을 먼저 지정해 주세요.",
@@ -942,6 +949,7 @@ class App:
         if eng.ok and not eng.pil:
             self.ocr_status += " (Pillow 없음: 확대·반전 안 됨)"
         trackers = {}
+        idle = set()
         parser = LootParser(self.db)
         while True:
             lc = self.settings["loot_ocr"]
@@ -956,17 +964,25 @@ class App:
                     rel = cfg.get("rel")
                     if not rel:
                         continue
+                    key = (i, tuple(rel))
+                    if lc.get("battle_only", True) and not self._loot_window_open(i, lc):
+                        trackers.pop(key, None)           # 다음 전투가 시작되면 그때 화면을 기준으로 새로 셈
+                        if i not in idle:
+                            idle.add(i)
+                            self.loot_q.put(("idle", i, None))
+                        continue
+                    idle.discard(i)
                     rect = self.wins.abs_rect(i, rel)    # 거상 창 위치를 따라감
                     if not rect:
                         continue                          # 창이 없거나 최소화
                     try:
-                        lines = eng.read(rect, int(lc.get("scale", 2)), bool(cfg.get("invert")))
+                        lines = eng.read(rect, int(lc.get("scale", 3)), bool(cfg.get("invert")),
+                                         cfg.get("text_color"), int(cfg.get("tol", 60)))
                     except Exception as ex:
                         self.loot_q.put(("error", i, str(ex)))
                         continue
                     if lines is None:
                         continue
-                    key = (i, tuple(rel))
                     tr = trackers.get(key)
                     if tr is None:
                         tr = trackers[key] = LineTracker()
@@ -980,6 +996,20 @@ class App:
                 trackers.clear()   # 다시 켤 때 화면에 남은 메시지를 중복으로 세지 않게
             time.sleep(interval)
 
+    def _loot_window_open(self, i, lc):
+        """전리품 인식을 할 때인지: 전투 중이거나, 전투가 끝난 지 grace_sec 초 이내"""
+        if i >= len(self.sessions):
+            return False
+        sess = self.sessions[i]
+        if sess.battle_active:
+            return True
+        done = getattr(sess, "last_done", None)
+        try:
+            grace = float(lc.get("grace_sec", 10))
+        except (TypeError, ValueError):
+            grace = 10.0
+        return done is not None and time.monotonic() - done < grace
+
     def handle_loot_queue(self):
         changed = False
         try:
@@ -990,6 +1020,8 @@ class App:
                     self.ocr_lines[i] = msg[2]
                 elif kind == "error":
                     self.ocr_lines[i] = [f"(오류) {msg[2]}"]
+                elif kind == "idle":
+                    self.ocr_lines[i] = ["(전투 중이 아니라 쉬는 중 — 전투가 시작되면 읽기 시작해요)"]
                 elif kind == "loot" and i < len(self.sessions):
                     (name, qty, known), line = msg[2], msg[3]
                     if not known and name not in self.db.items:
@@ -1079,14 +1111,52 @@ class App:
             self.save_settings()
         v_kw.trace_add("write", set_kw)
 
+        # ── 글자색 필터 (정확도 핵심)
+        opt3 = tk.Frame(w, bg=BG)
+        opt3.grid(row=7, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        tk.Label(opt3, text="획득 메시지 글자색", bg=BG, fg=TEXT, font=F(9)).pack(side="left")
+        self.sw_color = tk.Label(opt3, text="   없음   ", bg=PANEL, fg=DIM, font=F(8), relief="flat")
+        self.sw_color.pack(side="left", padx=4)
+        self._btn(opt3, "글자색 고르기", self.pick_text_color)
+        self._btn(opt3, "지우기", lambda: self._set_ocr_cfg(text_color=None))
+        tk.Label(opt3, text="허용 차이", bg=BG, fg=TEXT, font=F(8)).pack(side="left", padx=(6, 2))
+        self.v_tol = tk.StringVar(value="60")
+        sp = tk.Spinbox(opt3, from_=10, to=150, increment=5, width=4, textvariable=self.v_tol, font=F(8))
+        sp.pack(side="left")
+        def on_tol(*_):
+            v = self.v_tol.get()
+            if v.isdigit() and int(v) != int(self.ocr_effective(self.cur)[0].get("tol", 60)):
+                self._set_ocr_cfg(tol=int(v))       # 값이 실제로 바뀔 때만 저장
+        self.v_tol.trace_add("write", on_tol)
+        # ── 전투 중에만
+        opt4 = tk.Frame(w, bg=BG)
+        opt4.grid(row=8, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        self.v_bonly = tk.BooleanVar(value=bool(lc.get("battle_only", True)))
+
+        def set_bonly():
+            lc["battle_only"] = self.v_bonly.get()
+            self.save_settings()
+        tk.Checkbutton(opt4, text="전투 중에만 인식 · 전투가 끝난 뒤", variable=self.v_bonly, command=set_bonly,
+                       bg=BG, fg=TEXT, selectcolor=PANEL, activebackground=BG, activeforeground=TEXT,
+                       font=F(8)).pack(side="left")
+        v_grace = tk.StringVar(value=str(lc.get("grace_sec", 10)))
+        tk.Spinbox(opt4, from_=0, to=60, width=3, textvariable=v_grace, font=F(8)).pack(side="left", padx=2)
+        tk.Label(opt4, text="초까지 (전투 감지나 F9로 전투를 알려줘야 동작)", bg=BG, fg=DIM, font=F(8)).pack(side="left")
+
+        def set_grace(*_):
+            if v_grace.get().isdigit():
+                lc["grace_sec"] = int(v_grace.get())
+                self.save_settings()
+        v_grace.trace_add("write", set_grace)
+
         box = tk.Frame(w, bg=PANEL, padx=8, pady=6)
-        box.grid(row=7, column=0, columnspan=3, sticky="we", pady=(8, 4))
+        box.grid(row=9, column=0, columnspan=3, sticky="we", pady=(8, 4))
         tk.Label(box, text="지금 읽히는 글자 (OCR 결과)", bg=PANEL, fg=SUB, font=F(8)).pack(anchor="w")
         self.tx_ocr = tk.Text(box, width=58, height=6, bg=PANEL, fg=TEXT, font=F(8), relief="flat",
                               highlightthickness=0)
         self.tx_ocr.pack(fill="x")
         box2 = tk.Frame(w, bg=PANEL, padx=8, pady=6)
-        box2.grid(row=8, column=0, columnspan=3, sticky="we", pady=(0, 4))
+        box2.grid(row=10, column=0, columnspan=3, sticky="we", pady=(0, 4))
         tk.Label(box2, text="자동으로 추가된 전리품 (잘못 들어갔으면 골라서 취소)", bg=PANEL, fg=SUB, font=F(8)).pack(anchor="w")
         self.lst_ocr_log = tk.Listbox(box2, height=6, bg=PANEL, fg=TEXT, font=F(8), relief="flat",
                                       highlightthickness=0, selectbackground=BADGE, activestyle="none")
@@ -1103,7 +1173,7 @@ class App:
             self.refresh_ocr_window(log=True)
 
         bar = tk.Frame(w, bg=BG)
-        bar.grid(row=9, column=0, columnspan=3, sticky="we", pady=(6, 0))
+        bar.grid(row=11, column=0, columnspan=3, sticky="we", pady=(6, 0))
         self._btn(bar, "선택 취소", undo)
 
         def revert():
@@ -1117,6 +1187,72 @@ class App:
         self._btn(bar, "닫기", w.destroy, side="right")
         self.refresh_ocr_window(full=True, log=True)
         self._ocr_live()
+
+    def _set_ocr_cfg(self, **kv):
+        """현재 클라의 전리품 인식 설정 값 변경 (기본 영역을 쓰는 중이면 내 설정으로 복사한 뒤 변경)"""
+        lc = self.settings["loot_ocr"]
+        cfg, src = self.ocr_effective(self.cur)
+        if not cfg.get("rel"):
+            return
+        u = lc["clients"].setdefault(str(self.cur), {})
+        if src == "default":
+            for k in ("rel", "invert", "text_color", "tol"):
+                if k in cfg and k not in u:
+                    u[k] = list(cfg[k]) if isinstance(cfg[k], list) else cfg[k]
+        for k, v in kv.items():
+            if v is None:
+                u.pop(k, None)
+            else:
+                u[k] = v
+        self.save_settings()
+        if "text_color" in kv:
+            self.refresh_ocr_window(full=True)
+
+    def pick_text_color(self):
+        """지금 메시지 영역을 크게 보여주고, 아이템 획득 메시지 글자를 클릭하면 그 색만 읽게 함"""
+        cfg, _ = self.ocr_effective(self.cur)
+        rect = self.wins.abs_rect(self.cur, cfg["rel"]) if cfg.get("rel") else None
+        buf = grab(*rect) if rect else None
+        if not buf:
+            messagebox.showinfo(APP_NAME, "먼저 메시지 영역을 지정하고, 거상 창이 화면에 보이게 해 주세요.", parent=self.ocr_win)
+            return
+        try:
+            from PIL import Image, ImageTk
+            from ocr import color_mask
+        except Exception:
+            messagebox.showerror(APP_NAME, "Pillow가 없어 글자색 기능을 쓸 수 없어요.", parent=self.ocr_win)
+            return
+        img = Image.frombuffer("RGBA", (rect[2], rect[3]), buf, "raw", "BGRA", 0, 1).convert("RGB")
+        sc = max(1, min(4, 700 // max(1, img.width)))
+        pw = tk.Toplevel(self.ocr_win)
+        pw.title("글자색 고르기 — 아이템 획득 메시지의 글자를 클릭하세요")
+        pw.configure(bg=BG, padx=8, pady=8)
+        pw.attributes("-topmost", True)
+        tk.Label(pw, text="아이템 획득 메시지 글자 위를 클릭하세요 (글자 가운데를 누르면 정확해요)",
+                 bg=BG, fg=SUB, font=F(9)).pack(anchor="w")
+        ph = ImageTk.PhotoImage(img.resize((img.width * sc, img.height * sc), Image.NEAREST))
+        lb = tk.Label(pw, image=ph, cursor="crosshair", bd=0)
+        lb.image = ph
+        lb.pack(pady=4)
+        tk.Label(pw, text="미리보기 (검은 글씨만 읽어요)", bg=BG, fg=SUB, font=F(9)).pack(anchor="w")
+        pv = tk.Label(pw, bg=BG, bd=0)
+        pv.pack(pady=4)
+        info = tk.Label(pw, text="", bg=BG, fg=GOLD, font=F(9))
+        info.pack(anchor="w")
+
+        def click(e):
+            x = min(img.width - 1, max(0, e.x // sc))
+            y = min(img.height - 1, max(0, e.y // sc))
+            c = list(img.getpixel((x, y)))[:3]
+            tol = int(self.v_tol.get()) if self.v_tol.get().isdigit() else 60
+            m = color_mask(img, c, tol).resize((img.width * sc, img.height * sc), Image.NEAREST)
+            p2 = ImageTk.PhotoImage(m)
+            pv.config(image=p2)
+            pv.image = p2
+            self._set_ocr_cfg(text_color=c)
+            info.config(text=f"글자색 RGB{tuple(c)} 저장됨 · 미리보기에 글자가 끊기면 '허용 차이'를 올리고 다시 클릭")
+        lb.bind("<Button-1>", click)
+        self._btn(pw, "닫기", pw.destroy, side="right")
 
     def _ocr_live(self):
         if self.ocr_win and self.ocr_win.winfo_exists():
@@ -1136,6 +1272,13 @@ class App:
             self.lb_ocr_rect.config(text=(f"✔ [{self.src_text(src)}] 창 안 {r[0]},{r[1]}  {r[2]}x{r[3]}  ·  {wd}"
                                           if r else f"미지정  ·  {wd}"), fg=(wc if r else DIM))
             self.v_invert.set(bool(cfg.get("invert")))
+            c = cfg.get("text_color")
+            if c:
+                hx = "#%02x%02x%02x" % tuple(c[:3])
+                self.sw_color.config(text="        ", bg=hx)
+            else:
+                self.sw_color.config(text="   없음   ", bg=PANEL)
+            self.v_tol.set(str(cfg.get("tol", 60)))
         on = "켜짐" if lc["enabled"] else "꺼짐 (하단 버튼으로 켜기)"
         self.lb_ocr_status.config(text=f"상태: {on} · {self.ocr_status}",
                                   fg=RED if "못" in self.ocr_status or "없어요" in self.ocr_status else DIM)
