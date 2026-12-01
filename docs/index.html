@@ -211,6 +211,8 @@
   }
   const REPO = detectRepo();
   const esc = s => s.replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  let LATEST_TAG = "";
+  const isNew = t => (t.match(/\d+/g) || []).length === 2;      // 새 번호 체계(v0.01 …)만 표시
   // 다운로드 비밀번호 (SHA-256 으로만 비교)
   const PW_HASH = "2d98306af4dba363ad498acbb1f50b1125f249262e7eefa0875078d2b9f6952d";
   const box = document.getElementById("pwbox"), pw = document.getElementById("pw"), err = document.getElementById("pwerr");
@@ -228,12 +230,16 @@
     if (await sha256(pw.value.trim()) !== PW_HASH){ err.textContent = "비밀번호가 맞지 않아요"; pw.select(); return; }
     box.style.display = "none";
     const repo = REPO || "ansdudwkdrns78-cpu/gersang-hunt";
-    location.href = `https://github.com/${repo}/releases/latest/download/GersangHunt.zip`;
+    location.href = LATEST_TAG ? `https://github.com/${repo}/releases/download/${LATEST_TAG}/GersangHunt.zip`
+                               : `https://github.com/${repo}/releases/latest/download/GersangHunt.zip`;
   });
   if (REPO){
     document.getElementById("gh").href = `https://github.com/${REPO}`;
-    fetch(`https://api.github.com/repos/${REPO}/releases?per_page=6`).then(r => r.json()).then(list => {
-      if (!Array.isArray(list) || !list.length) throw 0;
+    fetch(`https://api.github.com/repos/${REPO}/releases?per_page=30`).then(r => r.json()).then(list => {
+      if (!Array.isArray(list)) throw 0;
+      list = list.filter(r => isNew(r.tag_name)).slice(0, 6);
+      if (!list.length) throw 0;
+      LATEST_TAG = list[0].tag_name;
       const latest = list[0], asset = (latest.assets||[]).find(a => a.name.endsWith(".zip")) || (latest.assets||[]).find(a => a.name.endsWith(".exe"));
       document.getElementById("dlver").textContent = latest.tag_name;
       document.getElementById("relinfo").innerHTML =

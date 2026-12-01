@@ -69,3 +69,5 @@ jobs:
             dist/GersangHunt.exe
             dist/GersangHunt.zip
           body_path: release_notes.md
+          # 예전 버전(3.x) 프로그램은 'latest' 만 보므로, 다리 역할인 3.x 릴리스를 latest 로 유지
+          make_latest: ${{ startsWith(env.VER, '3.') && 'true' || 'false' }}

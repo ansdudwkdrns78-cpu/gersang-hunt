@@ -8,13 +8,15 @@ import subprocess
 import sys
 import urllib.request
 
-API = "https://api.github.com/repos/{}/releases/latest"
+API = "https://api.github.com/repos/{}/releases?per_page=30"
 UA = {"User-Agent": "GersangHunt-Updater", "Accept": "application/vnd.github+json"}
 
 
 def parse_ver(v):
+    """버전 비교용 키. 새 번호 체계(0.01, 0.02 … 두 자리)는 예전 체계(3.16.5 처럼 세 자리)보다 항상 새것"""
     nums = [int(x) for x in re.findall(r"\d+", v or "")[:3]]
-    return tuple(nums + [0] * (3 - len(nums)))
+    epoch = 1 if len(nums) == 2 else 0
+    return (epoch,) + tuple(nums + [0] * (3 - len(nums)))
 
 
 def check(repo, current, timeout=8):
@@ -23,7 +25,12 @@ def check(repo, current, timeout=8):
         return None
     req = urllib.request.Request(API.format(repo), headers=UA)
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        data = json.load(r)
+        rels = json.load(r)
+    rels = [d for d in rels if isinstance(d, dict) and not d.get("draft") and not d.get("prerelease")
+            and any(a["name"].lower().endswith(".exe") for a in d.get("assets", []))]
+    if not rels:
+        return None
+    data = max(rels, key=lambda d: parse_ver(d.get("tag_name", "")))   # 가장 높은 버전 (게시 순서와 무관)
     tag = data.get("tag_name", "")
     if parse_ver(tag) <= parse_ver(current):
         return None
