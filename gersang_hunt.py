@@ -344,7 +344,8 @@ class App:
         self.tick()
         self.root.after(1000, self.detect_loop)
         self.root.after(15000, self.autosave)
-        self.root.protocol("WM_DELETE_WINDOW", self.quit)
+        self.root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
+        self.tray = None
 
     @property
     def s(self):
@@ -483,7 +484,7 @@ class App:
         self.lamp_ocr = self._lamp(bar, "전리품인식", self.toggle_ocr)
         self._btn(bar, "▤ 전리품 획득 목록", self.open_loot_list)
         # 오른쪽부터: ✕ · 설정 · 업데이트 · 저장·초기화
-        self._btn(bar, "✕", self.quit, side="right", fg=SUB)
+        self._btn(bar, "✕", self.hide_to_tray, side="right", fg=SUB)   # 끄지 않고 트레이로 (완전 종료는 트레이 메뉴·설정 메뉴)
         self._btn(bar, "⚙ 설정", self.open_menu, side="right")
         self.bt_check = self._btn(bar, "⟳ 업데이트", self.check_update_now, side="right", fg=GOLD)
         self.bt_update = self._btn(bar, "", self.start_update, side="right", fg=BG)
@@ -569,6 +570,59 @@ class App:
                 self.root.after(10, self.root.deiconify)
         except Exception:
             pass
+
+    # ------------------------------------------------------------ 트레이
+    def hide_to_tray(self):
+        """✕: 프로그램은 계속 돌아가고(감지·인식·기록) 창만 숨김 → 작업표시줄 오른쪽 트레이 아이콘"""
+        try:
+            import pystray
+            from PIL import Image
+        except Exception:
+            self.root.iconify()                       # 트레이를 못 쓰면 최소화로 대신
+            return
+        self.autosave(reschedule=False)
+        for w in (self.root.winfo_children()):    # 열려 있던 설정·목록 창은 닫음
+            if isinstance(w, tk.Toplevel):
+                try:
+                    w.destroy()
+                except Exception:
+                    pass
+        self.root.withdraw()
+        if self.tray is not None:
+            return
+        try:
+            img = Image.open(os.path.join(getattr(sys, "_MEIPASS", BASE), "icon.ico"))
+        except Exception:
+            img = Image.new("RGB", (64, 64), GOLD)
+        menu = pystray.Menu(
+            pystray.MenuItem("열기", lambda icon, item: self.root.after(0, self.show_from_tray), default=True),
+            pystray.MenuItem("종료", lambda icon, item: self.root.after(0, self.quit)))
+        self.tray = pystray.Icon("GersangHunt", img, f"{APP_NAME} (v{VERSION})", menu)
+        self.tray.run_detached()
+        if not self.settings.get("tray_told"):
+            self.settings["tray_told"] = True
+            self.save_settings()
+            try:
+                self.tray.notify("트레이에서 계속 실행 중이에요. 아이콘을 눌러 다시 열거나, 우클릭 → 종료로 끌 수 있어요.",
+                                 APP_NAME)
+            except Exception:
+                pass
+
+    def show_from_tray(self):
+        self._stop_tray()
+        self.root.deiconify()
+        self.root.after(50, self.show_in_taskbar)
+        self.root.lift()
+        self._top_now = None
+        self.apply_top()
+
+    def _stop_tray(self):
+        t, self.tray = self.tray, None
+        if t is not None:
+            try:
+                t.stop()
+            except Exception:
+                pass
 
     # ------------------------------------------------------------ 창 크기 조절 (테두리 없는 창이라 직접 구현)
     def _add_resize_grips(self):
@@ -2247,6 +2301,7 @@ class App:
     def _finish_update(self, new):
         self.autosave(reschedule=False, resume=True)
         self.save_settings()
+        self._stop_tray()
         updater.apply_and_restart(new)
         self.root.destroy()
 
@@ -2815,6 +2870,7 @@ class App:
             self.root.after(15000, self.autosave)
 
     def quit(self):
+        self._stop_tray()
         for ss in self.sessions:                         # 프로그램을 꺼도 그날 수익은 달력에 남게
             try:
                 self.ledger.credit(ss, self.db)
