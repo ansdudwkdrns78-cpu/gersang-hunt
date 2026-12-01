@@ -132,7 +132,7 @@ class Detector:
     """클라 1개의 감지 상태. update() 가 'battle'/'field' 상태 확정 시 전환을 돌려줌"""
 
     def __init__(self, cfg):
-        self.cfg = cfg          # {"rect":[x,y,w,h], "battle":[...], "field":[...]}
+        self.cfg = cfg          # {"rel":[x,y,w,h] (거상 창 기준), "battle":[...], "field":[...]}
         self.state = None       # 확정 상태
         self.cand = None
         self.cand_n = 0
@@ -140,7 +140,7 @@ class Detector:
 
     def ready(self):
         c = self.cfg
-        return bool(c.get("rect")) and bool(c.get("battle") or c.get("field"))
+        return bool(c.get("rel")) and bool(c.get("battle") or c.get("field"))
 
     def classify(self, thumb, max_diff, single_th):
         db = diff(thumb, self.cfg.get("battle"))
@@ -169,3 +169,204 @@ class Detector:
             prev, self.state = self.state, raw
             return (prev, raw)
         return None
+
+
+# ---------------------------------------------------------------- 거상 창 기준 좌표
+# 영역은 '거상 창 안쪽(클라이언트 영역) 왼쪽 위'를 (0,0)으로 한 상대 좌표로 저장한다.
+# 창을 옮겨도, 2클라가 서로 다른 위치에 있어도 각 클라의 창을 따라가서 같은 부분을 본다.
+_w32 = None
+
+
+def _init_w32():
+    global _w32
+    if _w32 is not None or os.name != "nt":
+        return _w32
+    import ctypes
+    from ctypes import wintypes
+    u, k = ctypes.windll.user32, ctypes.windll.kernel32
+    H = wintypes.HWND
+    u.WindowFromPoint.restype = H
+    u.WindowFromPoint.argtypes = [wintypes.POINT]
+    u.GetAncestor.restype = H
+    u.GetAncestor.argtypes = [H, wintypes.UINT]
+    u.IsWindow.argtypes = [H]
+    u.IsIconic.argtypes = [H]
+    u.IsWindowVisible.argtypes = [H]
+    u.GetClientRect.argtypes = [H, ctypes.POINTER(wintypes.RECT)]
+    u.ClientToScreen.argtypes = [H, ctypes.POINTER(wintypes.POINT)]
+    u.GetWindowThreadProcessId.argtypes = [H, ctypes.POINTER(wintypes.DWORD)]
+    u.GetWindowTextW.argtypes = [H, wintypes.LPWSTR, ctypes.c_int]
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                             ctypes.POINTER(wintypes.DWORD)]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    _w32 = (ctypes, wintypes, u, k)
+    return _w32
+
+
+def _hv(h):
+    return int(h or 0)
+
+
+def window_pid(hwnd):
+    g = _init_w32()
+    if not g:
+        return 0
+    ctypes, wt, u, k = g
+    pid = wt.DWORD()
+    u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return pid.value
+
+
+def window_exe(hwnd):
+    g = _init_w32()
+    if not g:
+        return ""
+    ctypes, wt, u, k = g
+    h = k.OpenProcess(0x1000, False, window_pid(hwnd))   # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(520)
+        n = wt.DWORD(520)
+        if k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
+            return os.path.basename(buf.value).lower()
+        return ""
+    finally:
+        k.CloseHandle(h)
+
+
+def window_title(hwnd):
+    g = _init_w32()
+    if not g:
+        return ""
+    ctypes, wt, u, k = g
+    buf = ctypes.create_unicode_buffer(256)
+    u.GetWindowTextW(hwnd, buf, 256)
+    return buf.value
+
+
+def root_window_at(x, y):
+    """화면 (x,y)에 있는 최상위 창 핸들"""
+    g = _init_w32()
+    if not g:
+        return 0
+    ctypes, wt, u, k = g
+    h = u.WindowFromPoint(wt.POINT(int(x), int(y)))
+    return _hv(u.GetAncestor(h, 2)) if h else 0   # GA_ROOT
+
+
+def client_rect(hwnd):
+    """창 안쪽 영역의 화면 좌표 (x, y, w, h). 창이 없거나 최소화면 None"""
+    g = _init_w32()
+    if not g or not hwnd:
+        return None
+    ctypes, wt, u, k = g
+    if not u.IsWindow(hwnd) or u.IsIconic(hwnd):
+        return None
+    r = wt.RECT()
+    if not u.GetClientRect(hwnd, ctypes.byref(r)):
+        return None
+    p = wt.POINT(0, 0)
+    u.ClientToScreen(hwnd, ctypes.byref(p))
+    if r.right <= 0 or r.bottom <= 0:
+        return None
+    return p.x, p.y, r.right, r.bottom
+
+
+def list_windows(exe):
+    """해당 exe의 보이는 최상위 창 목록"""
+    g = _init_w32()
+    if not g or not exe:
+        return []
+    ctypes, wt, u, k = g
+    out = []
+    proto = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+    def cb(h, _):
+        if u.IsWindowVisible(h) and window_exe(h) == exe:
+            out.append(_hv(h))
+        return True
+    u.EnumWindows(proto(cb), 0)
+    return out
+
+
+def to_relative(abs_rect, client):
+    """화면 좌표 영역 → 창 기준 상대 영역 (창 밖으로 나간 부분은 잘라냄). 겹치는 부분이 없으면 None"""
+    x, y, w, h = abs_rect
+    cx, cy, cw, ch = client
+    x0, y0 = max(x, cx), max(y, cy)
+    x1, y1 = min(x + w, cx + cw), min(y + h, cy + ch)
+    if x1 - x0 < 8 or y1 - y0 < 8:
+        return None
+    return [x0 - cx, y0 - cy, x1 - x0, y1 - y0]
+
+
+def to_absolute(rel, client):
+    """창 기준 상대 영역 → 지금 화면 좌표 (창 크기 밖은 잘라냄)"""
+    rx, ry, rw, rh = rel
+    cx, cy, cw, ch = client
+    w, h = min(rw, cw - rx), min(rh, ch - ry)
+    if w < 8 or h < 8:
+        return None
+    return cx + rx, cy + ry, w, h
+
+
+class WindowRegistry:
+    """클라 번호 ↔ 거상 창 연결. cfg = settings["windows"] = {"0": {"hwnd", "exe", "title", "last":[x,y]}}
+    게임을 다시 켜서 창 핸들이 바뀌면 같은 exe의 창 중 예전 위치와 가장 가까운 창으로 자동 재연결"""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self._retry = {}
+
+    def bind(self, i, hwnd):
+        c = client_rect(hwnd)
+        self.cfg[str(i)] = {"hwnd": int(hwnd), "exe": window_exe(hwnd), "title": window_title(hwnd),
+                            "last": [c[0], c[1]] if c else [0, 0]}
+        # 다른 클라가 같은 창에 연결돼 있었으면 그쪽은 다음에 다시 찾게 함
+        for k, v in self.cfg.items():
+            if k != str(i) and v.get("hwnd") == int(hwnd):
+                v["hwnd"] = 0
+
+    def info(self, i):
+        return self.cfg.get(str(i))
+
+    def resolve(self, i):
+        """클라 i의 창 핸들 (없으면 0)"""
+        import time
+        c = self.cfg.get(str(i))
+        if not c or not c.get("exe"):
+            return 0
+        h = c.get("hwnd") or 0
+        if h and client_rect(h) is not None and window_exe(h) == c["exe"]:
+            return h
+        if client_rect(h) is None and h and window_exe(h) == c["exe"]:
+            return 0                                  # 최소화 상태: 재연결하지 않고 대기
+        now = time.monotonic()
+        if now - self._retry.get(i, 0) < 3:           # 창 찾기는 3초에 한 번만
+            return 0
+        self._retry[i] = now
+        used = {v.get("hwnd") for k, v in self.cfg.items() if k != str(i)}
+        cands = [w for w in list_windows(c["exe"]) if w not in used and client_rect(w)]
+        if not cands:
+            c["hwnd"] = 0
+            return 0
+        lx, ly = c.get("last") or (0, 0)
+        best = min(cands, key=lambda w: (client_rect(w)[0] - lx) ** 2 + (client_rect(w)[1] - ly) ** 2)
+        c["hwnd"] = best
+        return best
+
+    def abs_rect(self, i, rel):
+        """클라 i 창 기준 영역 rel → 지금 화면 좌표. 창을 못 찾거나 최소화면 None"""
+        if not rel:
+            return None
+        h = self.resolve(i)
+        cl = client_rect(h) if h else None
+        if not cl:
+            return None
+        c = self.cfg.get(str(i))
+        if c is not None:
+            c["last"] = [cl[0], cl[1]]
+        return to_absolute(rel, cl)

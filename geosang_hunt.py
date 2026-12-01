@@ -20,7 +20,8 @@ from collections import deque
 import updater
 from ocr import LineTracker, LootParser, WinOcr
 from version import REPO, VERSION
-from detect import Detector, capture_thumb, set_dpi_aware, virtual_screen
+from detect import (Detector, WindowRegistry, capture_thumb, client_rect, root_window_at, set_dpi_aware,
+                    to_relative, virtual_screen, window_pid)
 from core import (PriceDB, Session, append_log, fmt_hms, fmt_money, fmt_money_short,
                   load_json, save_json)
 
@@ -63,15 +64,16 @@ DEFAULT_SETTINGS = {
         "max_diff": 45,        # 전투/필드 어느 쪽과도 이보다 다르면 '판정 불가'
         "single_th": 20,       # 한쪽 화면만 저장했을 때 같은 화면으로 볼 차이
         "confirm": 3,          # 연속 몇 번(0.4초 간격) 같아야 확정할지
-        "clients": {},         # "0": {"rect":[x,y,w,h], "battle":[...], "field":[...]}
+        "clients": {},         # "0": {"rel":[x,y,w,h] 거상 창 안 좌표, "battle":[...], "field":[...]}
     },
     "loot_ocr": {
         "enabled": True,
         "interval": 1.0,       # 초
         "scale": 2,            # 글자가 작으면 확대해서 인식
         "keywords": ["획득", "얻었", "얻음"],   # 이 말이 들어간 줄만 전리품으로 봄
-        "clients": {},         # "0": {"rect":[x,y,w,h], "invert": false}
+        "clients": {},         # "0": {"rel":[x,y,w,h] 거상 창 안 좌표, "invert": false}
     },
+    "windows": {},           # 클라 ↔ 거상 창 연결 {"0": {"hwnd", "exe", "title", "last"}}
     "check_update": True,
     "auto_update": True,     # 새 버전을 알아서 받아 적용 (사냥 중이면 프로그램 끌 때 적용)
 }
@@ -153,6 +155,7 @@ class App:
         self.settings["loot_ocr"] = {**DEFAULT_SETTINGS["loot_ocr"], **self.settings.get("loot_ocr", {})}
         self.db = PriceDB(P_PRICES)
         self.recent = []
+        self.wins = WindowRegistry(self.settings.setdefault("windows", {}))
 
         data = load_json(P_SESSION, {})
         self.sessions = [Session.from_dict(d) for d in data.get("sessions", [])]
@@ -514,6 +517,40 @@ class App:
         except queue.Empty:
             pass
 
+    # ------------------------------------------------------------ 거상 창 기준 영역
+    def region_from_drag(self, rect, parent):
+        """드래그한 화면 영역 → 그 아래 거상 창에 현재 클라를 연결하고 창 기준 상대 영역 반환 (실패 시 None)"""
+        hwnd = getattr(self, "_drag_hwnd", 0) or root_window_at(rect[0] + rect[2] // 2, rect[1] + rect[3] // 2)
+        if not hwnd or window_pid(hwnd) == os.getpid():
+            messagebox.showwarning(APP_NAME, "거상 게임 창 위를 드래그해 주세요.\n(측정기 창이나 빈 화면이 잡혔어요)",
+                                   parent=parent)
+            return None
+        cl = client_rect(hwnd)
+        rel = to_relative(rect, cl) if cl else None
+        if not rel:
+            messagebox.showwarning(APP_NAME, "선택한 부분이 게임 창 안에 있지 않아요.", parent=parent)
+            return None
+        old = self.wins.info(self.cur) or {}
+        if old.get("hwnd") and old.get("hwnd") != hwnd:
+            others = [k for k in ("detect", "loot_ocr") if self.settings[k]["clients"].get(str(self.cur), {}).get("rel")]
+            if others and not messagebox.askyesno(
+                    APP_NAME, f"[{self.s.name}]을(를) 다른 게임 창에 연결합니다.\n"
+                              "이미 지정한 다른 영역도 새 창 기준으로 바뀌어요. 계속할까요?", parent=parent):
+                return None
+        self.wins.bind(self.cur, hwnd)
+        self.save_settings()
+        return rel
+
+    def win_desc(self, i):
+        info = self.wins.info(i)
+        if not info:
+            return "연결된 거상 창 없음", DIM
+        found = self.wins.resolve(i)
+        name = info.get("title") or info.get("exe") or "?"
+        if found:
+            return f"연결된 창: {name}", GREEN
+        return f"⚠ '{name}' 창을 찾을 수 없음 (게임이 꺼졌거나 최소화)", GOLD
+
     # ------------------------------------------------------------ 자동 감지
     def det_cfg(self, i):
         return self.settings["detect"]["clients"].setdefault(str(i), {})
@@ -542,7 +579,8 @@ class App:
                 det = self.get_detector(i)
                 if not (dc["enabled"] and det.ready()):
                     continue
-                thumb = capture_thumb(det.cfg["rect"])
+                rect = self.wins.abs_rect(i, det.cfg["rel"])   # 거상 창 위치를 따라감
+                thumb = capture_thumb(rect) if rect else None     # 창이 없거나 최소화면 '판정 불가'
                 tr = det.update(thumb, dc["max_diff"], dc["single_th"], dc["confirm"])
                 if tr:
                     prev, new = tr
@@ -580,6 +618,13 @@ class App:
 
         def finish(rect):
             ov.destroy()
+            self._drag_hwnd = 0
+            if rect:   # 측정기 창이 다시 나타나기 전에, 드래그한 곳 아래의 게임 창을 먼저 확인
+                try:
+                    self.root.update()
+                    self._drag_hwnd = root_window_at(rect[0] + rect[2] // 2, rect[1] + rect[3] // 2)
+                except Exception:
+                    pass
             self.root.deiconify()
             if self.det_win and self.det_win.winfo_exists():
                 self.det_win.deiconify()
@@ -638,23 +683,26 @@ class App:
 
         def set_rect():
             def done(rect):
-                if rect:
+                rel = self.region_from_drag(rect, w) if rect else None
+                if rel:
                     cfg = self.det_cfg(self.cur)
                     cfg.clear()                      # 영역이 바뀌면 저장 화면도 다시
-                    cfg["rect"] = list(rect)
+                    cfg["rel"] = rel
                     self.detectors.pop(self.cur, None)
                     self.save_settings()
                 self.refresh_detect_status(full=True)
-            self.select_region(done)
+            self.select_region(done, "거상 창 안에서 전투 중에만 바뀌는 부분을 드래그하세요  (Esc 취소)")
 
         def save_ref(kind):
             cfg = self.det_cfg(self.cur)
-            if not cfg.get("rect"):
+            if not cfg.get("rel"):
                 messagebox.showinfo(APP_NAME, "먼저 ① 영역을 지정하세요.", parent=w)
                 return
-            th = capture_thumb(cfg["rect"])
+            rect = self.wins.abs_rect(self.cur, cfg["rel"])
+            th = capture_thumb(rect) if rect else None
             if not th:
-                messagebox.showerror(APP_NAME, "화면을 캡처하지 못했어요.", parent=w)
+                messagebox.showerror(APP_NAME, "거상 창을 찾지 못했거나 캡처에 실패했어요.\n게임 창이 켜져 있는지 확인해 주세요.",
+                                     parent=w)
                 return
             cfg[kind] = th
             self.detectors.pop(self.cur, None)
@@ -719,9 +767,10 @@ class App:
         det = self.get_detector(self.cur)
         if full:
             self.lb_det_title.config(text=f"[{self.s.name}] 자동 전투 감지")
-            r = cfg.get("rect")
-            self.lb_det_rect.config(text=f"✔ 위치 {r[0]},{r[1]}  크기 {r[2]}x{r[3]}" if r else "미지정",
-                                    fg=GREEN if r else DIM)
+            r = cfg.get("rel")
+            wd, wc = self.win_desc(self.cur)
+            self.lb_det_rect.config(text=(f"✔ 창 안 위치 {r[0]},{r[1]}  크기 {r[2]}x{r[3]}  ·  {wd}" if r else "미지정"),
+                                    fg=(wc if r else DIM))
             self.lb_det_b.config(text="✔ 저장됨" if cfg.get("battle") else "미저장", fg=GREEN if cfg.get("battle") else DIM)
             self.lb_det_f.config(text="✔ 저장됨" if cfg.get("field") else "미저장", fg=GREEN if cfg.get("field") else DIM)
         if not det.ready():
@@ -729,7 +778,8 @@ class App:
             self.lb_det_nums.config(text="①~③을 순서대로 해주세요 (②③ 둘 다 저장하면 가장 정확해요)")
             return
         if not self.settings["detect"]["enabled"]:
-            th = capture_thumb(cfg["rect"])
+            rect = self.wins.abs_rect(self.cur, cfg["rel"])
+            th = capture_thumb(rect) if rect else None
             if th:
                 det.classify(th, self.settings["detect"]["max_diff"], self.settings["detect"]["single_th"])
         raw = det.last.get("raw") if self.settings["detect"]["enabled"] else None
@@ -760,9 +810,12 @@ class App:
                 parser.keywords = [k.replace(" ", "") for k in lc.get("keywords", []) if k.strip()]
                 for i in range(len(self.sessions)):
                     cfg = lc["clients"].get(str(i)) or {}
-                    rect = cfg.get("rect")
-                    if not rect:
+                    rel = cfg.get("rel")
+                    if not rel:
                         continue
+                    rect = self.wins.abs_rect(i, rel)    # 거상 창 위치를 따라감
+                    if not rect:
+                        continue                          # 창이 없거나 최소화
                     try:
                         lines = eng.read(rect, int(lc.get("scale", 2)), bool(cfg.get("invert")))
                     except Exception as ex:
@@ -770,7 +823,7 @@ class App:
                         continue
                     if lines is None:
                         continue
-                    key = (i, tuple(rect))
+                    key = (i, tuple(rel))
                     tr = trackers.get(key)
                     if tr is None:
                         tr = trackers[key] = LineTracker()
@@ -811,7 +864,7 @@ class App:
 
     def toggle_ocr(self):
         lc = self.settings["loot_ocr"]
-        if not lc["clients"].get(str(self.cur), {}).get("rect"):
+        if not lc["clients"].get(str(self.cur), {}).get("rel"):
             lc["enabled"] = True
             self.open_ocr_settings()
         else:
@@ -844,12 +897,14 @@ class App:
 
         def set_rect():
             def done(rect):
-                if rect:
+                rel = self.region_from_drag(rect, w) if rect else None
+                if rel:
                     cfg = lc["clients"].setdefault(str(self.cur), {})
-                    cfg["rect"] = list(rect)
+                    cfg.pop("rect", None)
+                    cfg["rel"] = rel
                     self.save_settings()
                 self.refresh_ocr_window(full=True)
-            self.select_region(done, "아이템 획득 메시지가 뜨는 창을 드래그하세요  (Esc 취소)")
+            self.select_region(done, "거상 창 안에서 아이템 획득 메시지가 뜨는 부분을 드래그하세요  (Esc 취소)")
         self._btn(w, "영역 지정", set_rect, pack=False).grid(row=3, column=2, sticky="e")
         self.lb_ocr_rect = tk.Label(w, text="", bg=BG, fg=DIM, font=F(8))
         self.lb_ocr_rect.grid(row=4, column=1, columnspan=2, sticky="w", padx=6)
@@ -921,15 +976,16 @@ class App:
         cfg = lc["clients"].get(str(self.cur), {})
         if full:
             self.lb_ocr_title.config(text=f"[{self.s.name}] 전리품 자동 인식")
-            r = cfg.get("rect")
-            self.lb_ocr_rect.config(text=f"✔ 위치 {r[0]},{r[1]}  크기 {r[2]}x{r[3]}" if r else "미지정",
-                                    fg=GREEN if r else DIM)
+            r = cfg.get("rel")
+            wd, wc = self.win_desc(self.cur)
+            self.lb_ocr_rect.config(text=(f"✔ 창 안 위치 {r[0]},{r[1]}  크기 {r[2]}x{r[3]}  ·  {wd}" if r else "미지정"),
+                                    fg=(wc if r else DIM))
             self.v_invert.set(bool(cfg.get("invert")))
         on = "켜짐" if lc["enabled"] else "꺼짐 (하단 버튼으로 켜기)"
         self.lb_ocr_status.config(text=f"상태: {on} · {self.ocr_status}",
                                   fg=RED if "못" in self.ocr_status or "없어요" in self.ocr_status else DIM)
         lines = self.ocr_lines.get(self.cur)
-        txt = "\n".join(lines[-6:]) if lines else ("영역을 지정하면 여기에 읽힌 글자가 보여요" if not cfg.get("rect") else "(읽힌 글자 없음)")
+        txt = "\n".join(lines[-6:]) if lines else ("영역을 지정하면 여기에 읽힌 글자가 보여요" if not cfg.get("rel") else "(읽힌 글자 없음 · 거상 창이 켜져 있는지 확인)")
         if self.tx_ocr.get("1.0", "end-1c") != txt:
             self.tx_ocr.delete("1.0", "end")
             self.tx_ocr.insert("1.0", txt)
@@ -1093,7 +1149,7 @@ class App:
         self.bt_auto.config(text="◉ 전투감지 ON" if auto_ok else ("○ 전투감지 OFF" if not dc["enabled"] else "○ 전투감지 미설정"),
                             fg=GREEN if auto_ok else SUB)
         lc = self.settings["loot_ocr"]
-        ocr_ok = lc["enabled"] and bool(lc["clients"].get(str(self.cur), {}).get("rect"))
+        ocr_ok = lc["enabled"] and bool(lc["clients"].get(str(self.cur), {}).get("rel"))
         self.bt_ocr.config(text="◉ 전리품인식 ON" if ocr_ok else ("○ 전리품인식 OFF" if not lc["enabled"] else "○ 전리품인식 미설정"),
                            fg=GREEN if ocr_ok else SUB)
         self.lb_battles.config(text=str(s.battles))
