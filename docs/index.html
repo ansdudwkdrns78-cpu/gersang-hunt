@@ -82,8 +82,8 @@
       <h1>사냥 시간, 전투 수, 전리품,<br>누적 수익까지 자동으로.</h1>
       <p class="lead">게임 옆에 띄워두면 전투 시작·종료와 아이템 획득을 화면에서 읽어서
         상재·육의전 수익을 나눠 계산해 줍니다. 한 번만 받으면 새 버전과 시세표는 프로그램이 알아서 업데이트해요.</p>
-      <a class="dl" id="dl" href="#">⬇ 무료 다운로드 <span id="dlver"></span></a>
-      <div class="meta">Windows 10 / 11 · 설치 없이 압축만 풀면 끝 · <span id="relinfo">최신 버전 확인 중…</span></div>
+      <a class="dl" id="dl" href="#">🔒 다운로드 <span id="dlver"></span></a>
+      <div class="meta">Windows 10 / 11 · 압축 풀 때도 같은 비밀번호 · <span id="relinfo">최신 버전 확인 중…</span></div>
     </div>
 
     <div class="mock" aria-label="프로그램 화면 예시">
@@ -184,6 +184,20 @@
   </div>
 </section>
 
+<div id="pwbox" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:50;align-items:center;justify-content:center">
+  <form id="pwform" style="background:#1d2026;border:1px solid #3b404b;border-radius:14px;padding:22px 24px;width:300px;box-shadow:0 20px 60px rgba(0,0,0,.5)">
+    <div style="font-weight:800;font-size:17px;margin-bottom:4px">🔒 비밀번호 입력</div>
+    <div style="color:#9ba1ac;font-size:13px;margin-bottom:12px">다운로드하려면 비밀번호가 필요해요</div>
+    <input id="pw" type="password" inputmode="numeric" autocomplete="off"
+      style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:9px;border:1px solid #3b404b;background:#15171c;color:#f1f1f1;font-size:16px;letter-spacing:4px">
+    <div id="pwerr" style="color:#ff6b6b;font-size:12px;height:18px;margin-top:6px"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button type="button" id="pwcancel" style="padding:8px 14px;border-radius:8px;border:0;background:#2f333c;color:#9ba1ac;cursor:pointer">취소</button>
+      <button type="submit" style="padding:8px 16px;border-radius:8px;border:0;background:#f0c46a;color:#15171c;font-weight:800;cursor:pointer">다운로드</button>
+    </div>
+  </form>
+</div>
+
 <footer><div class="wrap">거상 사냥 측정기 · <a id="gh" href="#">GitHub</a></div></footer>
 
 <script>
@@ -197,8 +211,26 @@
   }
   const REPO = detectRepo();
   const esc = s => s.replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  // 다운로드 비밀번호 (SHA-256 으로만 비교)
+  const PW_HASH = "2d98306af4dba363ad498acbb1f50b1125f249262e7eefa0875078d2b9f6952d";
+  const box = document.getElementById("pwbox"), pw = document.getElementById("pw"), err = document.getElementById("pwerr");
+  async function sha256(t){
+    const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t));
+    return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join("");
+  }
+  document.getElementById("dl").addEventListener("click", e => {
+    e.preventDefault(); err.textContent = ""; pw.value = ""; box.style.display = "flex"; setTimeout(() => pw.focus(), 30);
+  });
+  document.getElementById("pwcancel").onclick = () => { box.style.display = "none"; };
+  box.addEventListener("click", e => { if (e.target === box) box.style.display = "none"; });
+  document.getElementById("pwform").addEventListener("submit", async e => {
+    e.preventDefault();
+    if (await sha256(pw.value.trim()) !== PW_HASH){ err.textContent = "비밀번호가 맞지 않아요"; pw.select(); return; }
+    box.style.display = "none";
+    const repo = REPO || "ansdudwkdrns78-cpu/gersang-hunt";
+    location.href = `https://github.com/${repo}/releases/latest/download/GersangHunt.zip`;
+  });
   if (REPO){
-    document.getElementById("dl").href = `https://github.com/${REPO}/releases/latest/download/GersangHunt.zip`;
     document.getElementById("gh").href = `https://github.com/${REPO}`;
     fetch(`https://api.github.com/repos/${REPO}/releases?per_page=6`).then(r => r.json()).then(list => {
       if (!Array.isArray(list) || !list.length) throw 0;

@@ -53,7 +53,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path pkg/GersangHunt | Out-Null
           Copy-Item dist/GersangHunt.exe pkg/GersangHunt/
           Copy-Item "사용법.txt" pkg/GersangHunt/README.txt
-          Compress-Archive -Path pkg/GersangHunt -DestinationPath dist/GersangHunt.zip -Force
+          # 압축 비밀번호 (Windows 탐색기에서 풀 때 입력): ZipCrypto 방식이라 탐색기 기본 기능으로 풀림
+          Push-Location pkg
+          & "C:\Program Files\7-Zip\7z.exe" a -tzip -p2514 -mem=ZipCrypto "..\dist\GersangHunt.zip" GersangHunt
+          if ($LASTEXITCODE -ne 0) { throw "zip failed" }
+          Pop-Location
 
       - name: 릴리스 올리기
         uses: softprops/action-gh-release@v2
