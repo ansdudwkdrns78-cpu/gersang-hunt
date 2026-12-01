@@ -171,8 +171,20 @@ class App:
         self.cur = min(int(data.get("current", 0)), n - 1)
         self.recent = data.get("recent", [])
 
+        if os.name == "nt":   # 작업표시줄에서 파이썬이 아니라 이 프로그램 아이콘으로 묶이게
+            try:
+                import ctypes
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Geosang.HuntMeter")
+            except Exception:
+                pass
         self.root = tk.Tk()
-        self.root.title(APP_NAME)
+        self.root.title(f"{APP_NAME} v{VERSION}")
+        ico = os.path.join(getattr(sys, "_MEIPASS", BASE), "icon.ico")
+        if os.path.exists(ico):
+            try:
+                self.root.iconbitmap(default=ico)
+            except tk.TclError:
+                pass
         self.root.configure(bg=BG)
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", bool(self.settings["topmost"]))
@@ -188,6 +200,7 @@ class App:
 
         self._build()
         self._build_menu()
+        self.root.after(50, self.show_in_taskbar)
 
         self.hk_q = queue.Queue()
         self.hk = HotkeyThread(self.settings["hotkeys"], self.hk_q)
@@ -371,6 +384,29 @@ class App:
         b.bind("<Enter>", lambda e: b.config(bg="#3d424d"))
         b.bind("<Leave>", lambda e: b.config(bg=CHIP))
         return b
+
+    # ------------------------------------------------------------ 작업표시줄
+    def show_in_taskbar(self):
+        """테두리 없는 창(overrideredirect)은 기본으로 작업표시줄에 안 뜸 → 앱 창 스타일로 바꿔서 표시"""
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            u = ctypes.windll.user32
+            u.GetParent.restype = ctypes.c_void_p
+            u.GetParent.argtypes = [ctypes.c_void_p]
+            u.GetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            u.SetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_long]
+            hwnd = u.GetParent(self.root.winfo_id())
+            GWL_EXSTYLE, WS_EX_TOOLWINDOW, WS_EX_APPWINDOW = -20, 0x00000080, 0x00040000
+            style = u.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            new = (style & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW
+            if new != style:
+                u.SetWindowLongW(hwnd, GWL_EXSTYLE, new)
+                self.root.withdraw()                 # 스타일 바뀐 걸 작업표시줄에 알리려면 한 번 숨겼다 보여야 함
+                self.root.after(10, self.root.deiconify)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------ 창 끌기
     def _draggable(self, *widgets):
@@ -720,6 +756,7 @@ class App:
                 except Exception:
                     pass
             self.root.deiconify()
+            self.root.after(50, self.show_in_taskbar)
             if self.det_win and self.det_win.winfo_exists():
                 self.det_win.deiconify()
             done(rect)
