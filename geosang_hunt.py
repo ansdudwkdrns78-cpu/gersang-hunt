@@ -292,6 +292,9 @@ class App:
         ico.pack(side="left", padx=(0, 6))
         box, self.lb_profit, self.lb_profit_u = self._bignum(row, size=22)
         box.pack(side="left")
+        self.lb_profit_delta = tk.Label(row, text="", bg=PANEL, fg=GREEN, font=F(9, True), width=9, anchor="w")
+        self.lb_profit_delta.pack(side="left", padx=(6, 0))
+        self._draggable(self.lb_profit_delta)
         split = tk.Frame(p, bg=PANEL)
         split.pack()
         self.lb_sang = tk.Label(split, text="상재 0", bg=PANEL, fg=GOLD, font=F(9, True))
@@ -1279,16 +1282,12 @@ class App:
                 self.lb_battles_sub.config(text="대기" if s.running else "일시정지", fg=DIM)
         self.lb_avg.config(text=f"{s.avg_battle():.2f}")
         self.lb_avg_sub.config(text=f"최근 {s.last_battle:.2f}초" if s.battles else " ")
-        n, u = fmt_money(s.profit(self.db))
-        self.lb_profit.config(text=n)
-        self.lb_profit_u.config(text=u)
+        self._update_profit_display(s)
         sub = f"시간당 {fmt_money_short(s.per_hour(self.db))}"
         if s.battles:
             sub += f" · 100전투 {fmt_money_short(s.per_100(self.db))}"
         self.lb_profit_sub.config(text=sub)
-        sang, yuk = s.profit_split(self.db)
-        self.lb_sang.config(text=f"상재 {fmt_money_short(sang)}")
-        self.lb_yuk.config(text=f"육의전 {fmt_money_short(yuk)}")
+
         self.lb_badge.config(text=s.name)
         self.dot.itemconfig(self.dot_id, fill=RED if s.battle_active else (GREEN if s.running else DIM))
         self.bt_run.config(text=("⏸ 정지 " if s.running else "▶ 시작 ") + self.settings["hotkeys"]["run"])
@@ -1296,6 +1295,37 @@ class App:
                               fg=RED if s.battle_active else TEXT)
         self.render_chips()
         self.root.after(200, self.tick)
+
+    def _update_profit_display(self, s):
+        """누적수익: 전리품이 늘면 목표 금액까지 숫자가 차오르듯 올라가고, 늘어난 금액을 잠깐 표시"""
+        sang, yuk = s.profit_split(self.db)
+        target = (sang, yuk)
+        st = getattr(self, "_pd", None)
+        if st is None or st["client"] != self.cur:          # 처음이거나 클라 전환 → 바로 표시
+            st = self._pd = {"client": self.cur, "shown": [float(sang), float(yuk)], "target": target,
+                             "delta_until": 0}
+        if target != st["target"]:
+            gain = (sang + yuk) - sum(st["target"])
+            if gain > 0:                                      # 늘어난 금액 2.5초 표시
+                g_sang, g_yuk = sang - st["target"][0], yuk - st["target"][1]
+                self.lb_profit_delta.config(text=f"+{fmt_money_short(gain)}", fg=YUK if g_yuk > g_sang else GOLD)
+                st["delta_until"] = time.monotonic() + 2.5
+            st["target"] = target
+        # 0.2초마다 남은 차이의 45%씩 다가가고, 차이가 0.5% 안쪽이면 딱 맞춤 → 약 1.5~2초에 목표 도달
+        for k in (0, 1):
+            diff = target[k] - st["shown"][k]
+            snap = max(1.0, abs(target[k]) * 0.005)
+            st["shown"][k] = float(target[k]) if abs(diff) < snap else st["shown"][k] + diff * 0.45
+        shown_sang, shown_yuk = st["shown"]
+        n, u = fmt_money(shown_sang + shown_yuk)
+        rising = abs(sum(target) - (shown_sang + shown_yuk)) >= 1
+        self.lb_profit.config(text=n, fg=GREEN if rising else TEXT)
+        self.lb_profit_u.config(text=u)
+        self.lb_sang.config(text=f"상재 {fmt_money_short(shown_sang)}")
+        self.lb_yuk.config(text=f"육의전 {fmt_money_short(shown_yuk)}")
+        if st["delta_until"] and time.monotonic() > st["delta_until"]:
+            self.lb_profit_delta.config(text="")
+            st["delta_until"] = 0
 
     def render_chips(self):
         items = self.s.loot_sorted(self.db)
