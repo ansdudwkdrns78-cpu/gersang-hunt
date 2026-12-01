@@ -87,7 +87,8 @@ def migrate_old_files():
 
 DEFAULT_SETTINGS = {
     "hotkeys": {"client": "F7"},     # 시작(F8)·전투(F9)는 v2.9.0, 전리품 추가(F10)는 v3.0.0에서 삭제
-    "clients": 2,
+    "clients": 3,            # 클라 수 (최대 3)
+    "party": False,          # 파티 묶음 보기: 모든 클라의 전리품·수익을 하나로 합쳐서 표시
     "opacity": 1.0,          # 투명도 기본 100%
     "theme": None,           # 바탕색 {"bg","panel","chip"} (None = 기본 남색)
     "topmost": True,
@@ -228,7 +229,11 @@ class App:
 
         data = load_json(P_SESSION, {})
         self.sessions = [Session.from_dict(d) for d in data.get("sessions", [])]
-        n = max(1, int(self.settings.get("clients", 2)))
+        n = min(3, max(1, int(self.settings.get("clients", 3))))
+        if not self.settings.get("clients_v350"):          # 예전 기본값 2 → 3
+            n = 3
+            self.settings["clients_v350"] = True
+        self.settings["clients"] = n
         while len(self.sessions) < n:
             self.sessions.append(Session(f"클라 {len(self.sessions) + 1}"))
         self.sessions = self.sessions[:n]
@@ -408,10 +413,10 @@ class App:
         head = tk.Frame(p, bg=PANEL)
         head.pack(fill="x", pady=(3, 0))
         tk.Label(head, text="획득 전리품 목록", bg=PANEL, fg=TEXT, font=F(9, True)).pack(side="left", padx=(8, 0))
-        self.lb_badge = tk.Label(head, text="클라 1", bg=BADGE, fg=TEXT, font=F(8, True),
-                                 padx=7, pady=1, cursor="hand2")
-        self.lb_badge.pack(side="right", padx=6)
-        self.lb_badge.bind("<Button-1>", lambda e: self.next_client())
+        self.v_party = tk.BooleanVar(value=bool(self.settings.get("party")))
+        tk.Checkbutton(head, text="파티 묶음", variable=self.v_party, command=self.toggle_party,
+                       bg=PANEL, fg=TEXT, selectcolor=CHIP, activebackground=PANEL, activeforeground=TEXT,
+                       font=F(8, True), cursor="hand2").pack(side="right", padx=6)
         self.dot = tk.Canvas(head, width=10, height=10, bg=PANEL, highlightthickness=0)
         self.dot_id = self.dot.create_oval(1, 1, 9, 9, fill=DIM, outline="")
         self.dot.pack(side="right")
@@ -556,7 +561,7 @@ class App:
         op.add_command(label="   직접 고르기…", command=self.pick_theme)
         m.add_cascade(label="투명도 · 바탕색", menu=op)
         cl = tk.Menu(m, tearoff=0)
-        for n in (1, 2, 3, 4):
+        for n in (1, 2, 3):
             cl.add_command(label=f"{n}개", command=lambda n=n: self.set_clients(n))
         m.add_cascade(label="클라 수", menu=cl)
         m.add_separator()
@@ -685,6 +690,7 @@ class App:
     def next_client(self):
         self.cur = (self.cur + 1) % len(self.sessions)
         self._chip_sig = None
+        self.notice(f"{self.s.name} 보기" + (" (파티 묶음 켜짐: 전리품·수익은 합계)" if self.party_on() else ""), ms=2500)
         if self.loot_win and self.loot_win.winfo_exists():
             self.refresh_loot_list()
 
@@ -1720,32 +1726,66 @@ class App:
         self._update_profit_display(s)
         self.lb_profit_sub.config(text=self._per_hour_text(s))
 
-        self.lb_badge.config(text=s.name)
         self.dot.itemconfig(self.dot_id, fill=RED if s.battle_active else (GREEN if s.running else DIM))
         self.render_chips()
         self.root.after(200, self.tick)
+
+    # ------------------------------------------------------------ 파티 묶음 보기
+    def party_on(self):
+        return bool(self.settings.get("party")) and len(self.sessions) > 1
+
+    def toggle_party(self):
+        self.settings["party"] = self.v_party.get()
+        self._chip_sig = None
+        self.save_settings()
+        self.notice("파티 묶음: 모든 클라의 전리품·수익을 합쳐서 보여요" if self.settings["party"]
+                    else "파티 묶음 해제: 지금 클라만 보여요", ms=4000)
+
+    def view_loot(self):
+        """화면에 보여줄 전리품 {이름: 수량} — 파티 묶음이면 모든 클라 합계"""
+        if not self.party_on():
+            return dict(self.s.loot)
+        out = {}
+        for ss in self.sessions:
+            for n, q in ss.loot.items():
+                out[n] = out.get(n, 0) + q
+        return out
+
+    def view_split(self):
+        sang = yuk = 0
+        for n, q in self.view_loot().items():
+            if self.db.kind(n) == "육의전":
+                yuk += self.db.price(n) * q
+            else:
+                sang += self.db.price(n) * q
+        return sang, yuk
+
+    def view_elapsed(self):
+        return max(ss.elapsed() for ss in self.sessions) if self.party_on() else self.s.elapsed()
 
     def _per_hour_text(self, s):
         """시간당 예상수익: 1분마다만 다시 계산 (사냥 1분 전에는 '1분 후 계산')"""
         st = getattr(self, "_ph", None)
         now = time.monotonic()
-        key = (self.cur, id(s))
+        key = ("party" if self.party_on() else self.cur, id(s))
         if st is None or st["key"] != key:
             st = self._ph = {"key": key, "t": -1e9, "val": None}
-        if s.elapsed() < 60:
+        el = self.view_elapsed()
+        if el < 60:
             st["val"], st["t"] = None, -1e9
             return "시간당 예상수익 · 1분 후 계산"
         if now - st["t"] >= 60 or st["val"] is None:
-            st["val"], st["t"] = s.per_hour(self.db), now
+            st["val"], st["t"] = sum(self.view_split()) / (el / 3600), now
         return f"시간당 예상수익 {fmt_money_short(st['val'])}"
 
     def _update_profit_display(self, s):
         """누적수익: 전리품이 늘면 목표 금액까지 숫자가 차오르듯 올라가고, 늘어난 금액을 잠깐 표시"""
-        sang, yuk = s.profit_split(self.db)
+        sang, yuk = self.view_split()
         target = (sang, yuk)
+        view_key = "party" if self.party_on() else self.cur
         st = getattr(self, "_pd", None)
-        if st is None or st["client"] != self.cur:          # 처음이거나 클라 전환 → 바로 표시
-            st = self._pd = {"client": self.cur, "shown": [float(sang), float(yuk)], "target": target,
+        if st is None or st["client"] != view_key:          # 처음이거나 클라 전환·묶음 전환 → 바로 표시
+            st = self._pd = {"client": view_key, "shown": [float(sang), float(yuk)], "target": target,
                              "delta_until": 0}
         if target != st["target"]:
             gain = (sang + yuk) - sum(st["target"])
@@ -1771,8 +1811,9 @@ class App:
             st["delta_until"] = 0
 
     def render_chips(self):
-        items = self.s.loot_sorted(self.db)
-        sig = (self.cur, tuple(items))
+        loot = self.view_loot()
+        items = sorted(loot.items(), key=lambda kv: -self.db.price(kv[0]) * kv[1])
+        sig = ("party" if self.party_on() else self.cur, tuple(items))
         if sig == self._chip_sig:
             return
         self._chip_sig = sig
@@ -1847,11 +1888,17 @@ class App:
         tk.Label(w, text=name, bg=BG, fg=TEXT, font=F(11, True), wraplength=260).grid(row=0, column=0, columnspan=3, sticky="w")
         tk.Label(w, text="수량", bg=BG, fg=SUB, font=F(9)).grid(row=1, column=0, sticky="w", pady=(8, 0))
         tk.Label(w, text="단가(원)", bg=BG, fg=SUB, font=F(9)).grid(row=1, column=1, sticky="w", pady=(8, 0), padx=(8, 0))
-        v_q = tk.StringVar(value=str(s.loot.get(name, 0)))
+        party = self.party_on()
+        v_q = tk.StringVar(value=str(self.view_loot().get(name, 0) if party else s.loot.get(name, 0)))
         v_p = tk.StringVar(value=f"{it['price']:,}")
         e_q = tk.Entry(w, textvariable=v_q, width=8, font=F(11), bg=PANEL, fg=TEXT, insertbackground=TEXT, relief="flat")
         e_p = tk.Entry(w, textvariable=v_p, width=14, font=F(11), bg=PANEL, fg=TEXT, insertbackground=TEXT, relief="flat")
         e_q.grid(row=2, column=0, sticky="w")
+        if party:                                  # 묶음 보기 중에는 합계라 수량은 못 고침 (클라별로 고치기)
+            e_q.config(state="disabled", disabledbackground=PANEL, disabledforeground=DIM)
+            per = " · ".join(f"{ss.name} {ss.loot.get(name, 0)}" for ss in self.sessions if ss.loot.get(name))
+            tk.Label(w, text=f"파티 합계 ({per}) — 수량은 묶음을 끄고 클라별로 수정", bg=BG, fg=DIM,
+                     font=F(8)).grid(row=6, column=0, columnspan=3, sticky="w", pady=(6, 0))
         e_p.grid(row=2, column=1, sticky="w", padx=(8, 0))
         v_k = tk.StringVar(value=self.db.kind(name))
         kb = tk.Frame(w, bg=BG)
@@ -1888,14 +1935,16 @@ class App:
             kind = "육의전" if v_k.get() == "육의전" else (old.get("kind") if old.get("kind") not in ("", "육의전", None) else "직접입력")
             if p != old.get("price") or kind != old.get("kind"):
                 self.db.set_price(name, p, kind)      # 직접 고친 단가 → 업데이트로 덮어쓰지 않음
-            s.add_loot(name, q - s.loot.get(name, 0))
+            if not party:
+                s.add_loot(name, q - s.loot.get(name, 0))
             self._chip_sig = None
             if self.loot_win and self.loot_win.winfo_exists():
                 self.refresh_loot_list()
             w.destroy()
 
         def delete():
-            s.add_loot(name, -10 ** 9)
+            for ss in (self.sessions if party else [s]):     # 묶음 보기 중이면 모든 클라에서 삭제
+                ss.add_loot(name, -10 ** 9)
             self._chip_sig = None
             if self.loot_win and self.loot_win.winfo_exists():
                 self.refresh_loot_list()
