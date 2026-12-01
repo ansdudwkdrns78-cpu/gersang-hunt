@@ -1,0 +1,8 @@
+__pycache__/
+build/
+dist/
+*.spec
+settings.json
+session.json
+prices.csv
+hunt_log.csv

@@ -1,0 +1,1324 @@
+# -*- coding: utf-8 -*-
+"""
+거상 사냥 측정기 (반자동)
+ - 사냥 경과 시간 (전투 / 비전투)
+ - 완료 전투 · 평균 전투 시간
+ - 누적 수익 · 획득 전리품 목록
+단축키(기본): F8 사냥 시작/일시정지, F9 전투 시작/완료, F10 전리품 추가, F7 클라 전환
+"""
+import os
+import queue
+import sys
+import threading
+import tkinter as tk
+from tkinter import messagebox, ttk
+
+import time
+import webbrowser
+from collections import deque
+
+import updater
+from ocr import LineTracker, LootParser, WinOcr
+from version import REPO, VERSION
+from detect import Detector, capture_thumb, set_dpi_aware, virtual_screen
+from core import (PriceDB, Session, append_log, fmt_hms, fmt_money, fmt_money_short,
+                  load_json, save_json)
+
+APP_NAME = "거상 사냥 측정기"
+YUK = "#7fb3ff"   # 육의전 표시색
+
+if getattr(sys, "frozen", False):
+    BASE = os.path.dirname(sys.executable)
+else:
+    BASE = os.path.dirname(os.path.abspath(__file__))
+
+P_SETTINGS = os.path.join(BASE, "settings.json")
+P_SESSION = os.path.join(BASE, "session.json")
+P_PRICES = os.path.join(BASE, "prices.csv")
+P_LOG = os.path.join(BASE, "hunt_log.csv")
+
+DEFAULT_SETTINGS = {
+    "hotkeys": {"run": "F8", "battle": "F9", "loot": "F10", "client": "F7"},
+    "clients": 2,
+    "opacity": 0.95,
+    "topmost": True,
+    "pos": None,
+    "detect": {
+        "enabled": True,
+        "idle_minutes": 5,     # 전투 없이 이 시간이 지나면 사냥 자동 종료 (0 = 끔)
+        "max_diff": 45,        # 전투/필드 어느 쪽과도 이보다 다르면 '판정 불가'
+        "single_th": 20,       # 한쪽 화면만 저장했을 때 같은 화면으로 볼 차이
+        "confirm": 3,          # 연속 몇 번(0.4초 간격) 같아야 확정할지
+        "clients": {},         # "0": {"rect":[x,y,w,h], "battle":[...], "field":[...]}
+    },
+    "loot_ocr": {
+        "enabled": True,
+        "interval": 1.0,       # 초
+        "scale": 2,            # 글자가 작으면 확대해서 인식
+        "keywords": ["획득", "얻었", "얻음"],   # 이 말이 들어간 줄만 전리품으로 봄
+        "clients": {},         # "0": {"rect":[x,y,w,h], "invert": false}
+    },
+    "check_update": True,
+}
+
+# ---------------------------------------------------------------- 색/글꼴
+BG = "#15171c"
+PANEL = "#23262d"
+BORDER = "#3b404b"
+TEXT = "#f1f1f1"
+SUB = "#9ba1ac"
+DIM = "#6c727d"
+GOLD = "#f0c46a"
+RED = "#ff6b6b"
+GREEN = "#5fd38d"
+CHIP = "#2f333c"
+BADGE = "#3a4a63"
+FONT = "Malgun Gothic"
+
+
+def F(size, bold=False):
+    return (FONT, size, "bold") if bold else (FONT, size)
+
+
+# ---------------------------------------------------------------- 전역 단축키 (Windows)
+VK = {f"F{i}": 0x6F + i for i in range(1, 25)}
+VK.update({"PAUSE": 0x13, "SCROLLLOCK": 0x91, "INSERT": 0x2D, "HOME": 0x24, "END": 0x23,
+           "PAGEUP": 0x21, "PAGEDOWN": 0x22, "`": 0xC0})
+VK.update({str(i): 0x30 + i for i in range(10)})
+VK.update({f"NUM{i}": 0x60 + i for i in range(10)})
+VK.update({chr(c): c for c in range(ord("A"), ord("Z") + 1)})
+MODS = {"ALT": 0x1, "CTRL": 0x2, "SHIFT": 0x4, "WIN": 0x8}
+
+
+def parse_hotkey(s):
+    mods, vk = 0, None
+    for part in s.upper().replace(" ", "").split("+"):
+        if part in MODS:
+            mods |= MODS[part]
+        elif part in VK:
+            vk = VK[part]
+    return mods, vk
+
+
+class HotkeyThread(threading.Thread):
+    """RegisterHotKey 로 게임 창이 활성 상태여도 단축키를 받음"""
+
+    def __init__(self, bindings, out_q):
+        super().__init__(daemon=True)
+        self.bindings = bindings  # action -> "F9"
+        self.q = out_q
+        self.failed = []
+
+    def run(self):
+        if os.name != "nt":
+            return
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        ids = {}
+        for i, (action, key) in enumerate(self.bindings.items(), start=1):
+            mods, vk = parse_hotkey(key)
+            if vk is None or not user32.RegisterHotKey(None, i, mods | 0x4000, vk):
+                self.failed.append(key)
+                continue
+            ids[i] = action
+        msg = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+            if msg.message == 0x0312 and msg.wParam in ids:  # WM_HOTKEY
+                self.q.put(ids[msg.wParam])
+
+
+# ---------------------------------------------------------------- 메인 창
+class App:
+    def __init__(self):
+        self.settings = dict(DEFAULT_SETTINGS)
+        self.settings.update(load_json(P_SETTINGS, {}))
+        self.settings["hotkeys"] = {**DEFAULT_SETTINGS["hotkeys"], **self.settings.get("hotkeys", {})}
+        self.settings["detect"] = {**DEFAULT_SETTINGS["detect"], **self.settings.get("detect", {})}
+        self.settings["loot_ocr"] = {**DEFAULT_SETTINGS["loot_ocr"], **self.settings.get("loot_ocr", {})}
+        self.db = PriceDB(P_PRICES)
+        self.recent = []
+
+        data = load_json(P_SESSION, {})
+        self.sessions = [Session.from_dict(d) for d in data.get("sessions", [])]
+        n = max(1, int(self.settings.get("clients", 2)))
+        while len(self.sessions) < n:
+            self.sessions.append(Session(f"클라 {len(self.sessions) + 1}"))
+        self.sessions = self.sessions[:n]
+        self.cur = min(int(data.get("current", 0)), n - 1)
+        self.recent = data.get("recent", [])
+
+        self.root = tk.Tk()
+        self.root.title(APP_NAME)
+        self.root.configure(bg=BG)
+        self.root.overrideredirect(True)
+        self.root.attributes("-topmost", bool(self.settings["topmost"]))
+        try:
+            self.root.attributes("-alpha", float(self.settings["opacity"]))
+        except tk.TclError:
+            pass
+        pos = self.settings.get("pos")
+        if pos:
+            self.root.geometry(f"+{pos[0]}+{pos[1]}")
+        else:
+            self.root.geometry("+80+80")
+
+        self._build()
+        self._build_menu()
+
+        self.hk_q = queue.Queue()
+        self.hk = HotkeyThread(self.settings["hotkeys"], self.hk_q)
+        self.hk.start()
+        self.root.after(800, self._warn_hotkeys)
+
+        self.loot_win = None
+        self.det_win = None
+        self.ocr_win = None
+        self.detectors = {}
+        self.loot_q = queue.Queue()
+        self.ocr_status = "OCR 준비 중…"
+        self.ocr_lines = {}
+        self.loot_log = deque(maxlen=50)   # (시각, 클라idx, 이름, 수량, 원문)
+        self.update_info = None
+        threading.Thread(target=self.loot_worker, daemon=True).start()
+        if self.settings.get("check_update", True):
+            threading.Thread(target=self.update_worker, daemon=True).start()
+        self.tick()
+        self.root.after(1000, self.detect_loop)
+        self.root.after(15000, self.autosave)
+        self.root.protocol("WM_DELETE_WINDOW", self.quit)
+
+    @property
+    def s(self):
+        return self.sessions[self.cur]
+
+    # ------------------------------------------------------------ 레이아웃
+    def _panel(self, parent, title=None):
+        f = tk.Frame(parent, bg=PANEL, highlightbackground=BORDER, highlightthickness=1)
+        if title:
+            t = tk.Label(f, text=title, bg=PANEL, fg=SUB, font=F(9))
+            t.pack(side="top", pady=(3, 0))
+            self._draggable(t)
+        self._draggable(f)
+        return f
+
+    def _bignum(self, parent, size=22, unit_size=9, color=TEXT):
+        box = tk.Frame(parent, bg=PANEL)
+        num = tk.Label(box, text="0", bg=PANEL, fg=color, font=F(size, True))
+        unit = tk.Label(box, text="", bg=PANEL, fg=SUB, font=F(unit_size))
+        num.pack(side="left", anchor="s")
+        unit.pack(side="left", anchor="s", pady=(0, 5), padx=(3, 0))
+        self._draggable(box, num, unit)
+        return box, num, unit
+
+    def _build(self):
+        outer = tk.Frame(self.root, bg=BG, padx=4, pady=4)
+        outer.pack(fill="both", expand=True)
+        self._draggable(outer)
+
+        left = tk.Frame(outer, bg=BG)
+        right = tk.Frame(outer, bg=BG)
+        left.grid(row=0, column=0, sticky="nsew")
+        right.grid(row=0, column=1, sticky="nsew", padx=(4, 0))
+
+        # 좌상: 사냥 경과 시간
+        p = self._panel(left, "사냥 경과 시간")
+        p.pack(fill="x")
+        row = tk.Frame(p, bg=PANEL)
+        row.pack(fill="x", padx=10, pady=(0, 6))
+        self.lb_time = tk.Label(row, text="00:00:00", bg=PANEL, fg=TEXT, font=F(24, True))
+        self.lb_time.pack(side="left")
+        side = tk.Frame(row, bg=PANEL)
+        side.pack(side="left", padx=(12, 0))
+        self.lb_btime = self._kv(side, "전투")
+        self.lb_ntime = self._kv(side, "비전투")
+        self._draggable(row, self.lb_time, side)
+        self.lb_clock = tk.Label(p, text=" ", bg=PANEL, fg=DIM, font=F(8))
+        self.lb_clock.pack(pady=(0, 4))
+        self._draggable(self.lb_clock)
+
+        # 좌하: 완료 전투 / 평균 전투 시간
+        bottom = tk.Frame(left, bg=BG)
+        bottom.pack(fill="x", pady=(4, 0))
+        p1 = self._panel(bottom, "완료 전투")
+        p2 = self._panel(bottom, "평균 전투 시간")
+        p1.pack(side="left", fill="both", expand=True)
+        p2.pack(side="left", fill="both", expand=True, padx=(4, 0))
+        b1, self.lb_battles, u1 = self._bignum(p1)
+        u1.config(text="회")
+        b1.pack()
+        self.lb_battles_sub = tk.Label(p1, text=" ", bg=PANEL, fg=DIM, font=F(8))
+        self.lb_battles_sub.pack(pady=(0, 3))
+        b2, self.lb_avg, u2 = self._bignum(p2)
+        u2.config(text="초")
+        b2.pack()
+        self.lb_avg_sub = tk.Label(p2, text=" ", bg=PANEL, fg=DIM, font=F(8))
+        self.lb_avg_sub.pack(pady=(0, 3))
+        for w in (p1, self.lb_battles):
+            w.bind("<Button-3>", self._battle_menu)
+
+        # 우상: 누적 수익
+        p = self._panel(right, "누적 수익")
+        p.pack(fill="x")
+        row = tk.Frame(p, bg=PANEL)
+        row.pack(pady=(0, 0))
+        ico = tk.Canvas(row, width=30, height=24, bg=PANEL, highlightthickness=0)
+        for i, (x, y) in enumerate([(2, 14), (12, 14), (7, 6)]):
+            ico.create_polygon(x, y + 8, x + 4, y, x + 18, y, x + 14, y + 8,
+                               fill=GOLD if i != 1 else "#d9a441", outline="#8a6a22")
+        ico.pack(side="left", padx=(0, 6))
+        box, self.lb_profit, self.lb_profit_u = self._bignum(row, size=22)
+        box.pack(side="left")
+        split = tk.Frame(p, bg=PANEL)
+        split.pack()
+        self.lb_sang = tk.Label(split, text="상재 0", bg=PANEL, fg=GOLD, font=F(9, True))
+        self.lb_yuk = tk.Label(split, text="육의전 0", bg=PANEL, fg=YUK, font=F(9, True))
+        self.lb_sang.pack(side="left")
+        tk.Label(split, text="·", bg=PANEL, fg=DIM, font=F(9)).pack(side="left", padx=4)
+        self.lb_yuk.pack(side="left")
+        self._draggable(split, self.lb_sang, self.lb_yuk)
+        self.lb_profit_sub = tk.Label(p, text=" ", bg=PANEL, fg=DIM, font=F(8))
+        self.lb_profit_sub.pack(pady=(0, 4))
+        self._draggable(row, ico)
+
+        # 우하: 획득 전리품 목록
+        p = self._panel(right)
+        p.pack(fill="both", expand=True, pady=(4, 0))
+        head = tk.Frame(p, bg=PANEL)
+        head.pack(fill="x", pady=(3, 0))
+        tk.Label(head, text="획득 전리품 목록", bg=PANEL, fg=SUB, font=F(9)).pack(side="left", padx=(10, 0))
+        self.lb_badge = tk.Label(head, text="클라 1", bg=BADGE, fg=TEXT, font=F(8, True),
+                                 padx=7, pady=1, cursor="hand2")
+        self.lb_badge.pack(side="right", padx=6)
+        self.lb_badge.bind("<Button-1>", lambda e: self.next_client())
+        self.dot = tk.Canvas(head, width=10, height=10, bg=PANEL, highlightthickness=0)
+        self.dot_id = self.dot.create_oval(1, 1, 9, 9, fill=DIM, outline="")
+        self.dot.pack(side="right")
+        self._draggable(head)
+        self.chips = tk.Frame(p, bg=PANEL)
+        self.chips.pack(fill="both", expand=True, padx=6, pady=(2, 5))
+        self._draggable(self.chips)
+        self._chip_sig = None
+
+        outer.columnconfigure(0, minsize=260)
+        outer.columnconfigure(1, minsize=270)
+
+        # 하단 버튼 바
+        bar = tk.Frame(self.root, bg=BG)
+        bar.pack(fill="x", padx=4, pady=(0, 2))
+        hk = self.settings["hotkeys"]
+        self.bt_run = self._btn(bar, f"▶ 시작 {hk['run']}", self.toggle_run)
+        self.bt_battle = self._btn(bar, f"⚔ 전투 {hk['battle']}", self.toggle_battle)
+        self._btn(bar, f"＋ 전리품 {hk['loot']}", self.open_add_loot)
+        self._btn(bar, "▤ 목록", self.open_loot_list)
+        self._btn(bar, "↺ 저장·초기화", self.reset_session)
+        self._btn(bar, "✕", self.quit, side="right", fg=SUB)
+        self._btn(bar, "≡", lambda: self.menu.tk_popup(*self.root.winfo_pointerxy()), side="right", fg=SUB)
+        bar2 = tk.Frame(self.root, bg=BG)
+        bar2.pack(fill="x", padx=4, pady=(0, 4))
+        self.bt_auto = self._btn(bar2, "◉ 전투감지", self.toggle_detect)
+        self._btn(bar2, "⚙", self.open_detect_settings)
+        self.bt_ocr = self._btn(bar2, "◉ 전리품인식", self.toggle_ocr)
+        self._btn(bar2, "⚙ ", self.open_ocr_settings)
+        self.bt_update = self._btn(bar2, "", self.start_update, side="right", fg=BG)
+        self.bt_update.config(bg=GOLD)
+        self.bt_update.bind("<Leave>", lambda e: self.bt_update.config(bg=GOLD))
+        self.bt_update.pack_forget()
+        self._draggable(bar, bar2)
+
+    def _kv(self, parent, key):
+        r = tk.Frame(parent, bg=PANEL)
+        r.pack(anchor="e")
+        tk.Label(r, text=key, bg=PANEL, fg=SUB, font=F(8, True), width=5, anchor="e").pack(side="left")
+        v = tk.Label(r, text="00:00:00", bg=PANEL, fg=TEXT, font=F(9, True))
+        v.pack(side="left", padx=(4, 0))
+        self._draggable(r)
+        return v
+
+    def _btn(self, parent, text, cmd, side="left", fg=TEXT, pack=True):
+        b = tk.Label(parent, text=text, bg=CHIP, fg=fg, font=F(8, True), padx=7, pady=3, cursor="hand2")
+        if pack:
+            b.pack(side=side, padx=(0, 3))
+        b.bind("<Button-1>", lambda e: cmd())
+        b.bind("<Enter>", lambda e: b.config(bg="#3d424d"))
+        b.bind("<Leave>", lambda e: b.config(bg=CHIP))
+        return b
+
+    # ------------------------------------------------------------ 창 끌기
+    def _draggable(self, *widgets):
+        for w in widgets:
+            w.bind("<ButtonPress-1>", self._drag_start, add="+")
+            w.bind("<B1-Motion>", self._drag_move, add="+")
+
+    def _drag_start(self, e):
+        self._dx = e.x_root - self.root.winfo_x()
+        self._dy = e.y_root - self.root.winfo_y()
+
+    def _drag_move(self, e):
+        self.root.geometry(f"+{e.x_root - self._dx}+{e.y_root - self._dy}")
+
+    # ------------------------------------------------------------ 메뉴
+    def _build_menu(self):
+        m = tk.Menu(self.root, tearoff=0)
+        self.var_top = tk.BooleanVar(value=bool(self.settings["topmost"]))
+        m.add_checkbutton(label="항상 위에 표시", variable=self.var_top, command=self.set_topmost)
+        op = tk.Menu(m, tearoff=0)
+        for v in (1.0, 0.9, 0.8, 0.7, 0.6):
+            op.add_command(label=f"{int(v * 100)}%", command=lambda v=v: self.set_opacity(v))
+        m.add_cascade(label="투명도", menu=op)
+        cl = tk.Menu(m, tearoff=0)
+        for n in (1, 2, 3, 4):
+            cl.add_command(label=f"{n}개", command=lambda n=n: self.set_clients(n))
+        m.add_cascade(label="클라 수", menu=cl)
+        m.add_separator()
+        m.add_command(label="시세표 열기 (prices.csv)", command=lambda: self._open(P_PRICES))
+        m.add_command(label="시세표 다시 읽기", command=self.reload_prices)
+        m.add_command(label="사냥 기록 열기 (hunt_log.csv)", command=lambda: self._open(P_LOG))
+        m.add_command(label="전투 감지 설정", command=self.open_detect_settings)
+        m.add_command(label="전리품 인식 설정", command=self.open_ocr_settings)
+        m.add_command(label="단축키 안내", command=self.show_help)
+        m.add_separator()
+        m.add_command(label=f"업데이트 확인 (현재 v{VERSION})", command=self.check_update_now)
+        m.add_separator()
+        m.add_command(label="종료", command=self.quit)
+        self.menu = m
+        self.root.bind("<Button-3>", lambda e: m.tk_popup(e.x_root, e.y_root))
+
+    def _battle_menu(self, e):
+        m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label="완료 전투 +1", command=lambda: self.s.adjust_battles(1))
+        m.add_command(label="완료 전투 -1", command=lambda: self.s.adjust_battles(-1))
+        m.add_command(label="진행 중 전투 취소", command=self.s.cancel_battle)
+        m.tk_popup(e.x_root, e.y_root)
+        return "break"
+
+    def _open(self, path):
+        if not os.path.exists(path):
+            messagebox.showinfo(APP_NAME, f"아직 파일이 없어요.\n{path}", parent=self.root)
+            return
+        try:
+            os.startfile(path)
+        except Exception as ex:
+            messagebox.showerror(APP_NAME, str(ex), parent=self.root)
+
+    def set_topmost(self):
+        self.settings["topmost"] = self.var_top.get()
+        self.root.attributes("-topmost", self.settings["topmost"])
+        self.save_settings()
+
+    def set_opacity(self, v):
+        self.settings["opacity"] = v
+        self.root.attributes("-alpha", v)
+        self.save_settings()
+
+    def set_clients(self, n):
+        self.settings["clients"] = n
+        while len(self.sessions) < n:
+            self.sessions.append(Session(f"클라 {len(self.sessions) + 1}"))
+        if len(self.sessions) > n:
+            for s in self.sessions[n:]:
+                if s.elapsed() > 0 or s.loot:
+                    append_log(P_LOG, s, self.db)
+            self.sessions = self.sessions[:n]
+        self.cur = min(self.cur, n - 1)
+        self.save_settings()
+        self._chip_sig = None
+
+    def reload_prices(self):
+        self.db.load()
+        self._chip_sig = None
+
+    def show_help(self):
+        hk = self.settings["hotkeys"]
+        messagebox.showinfo(APP_NAME, (
+            f"{hk['run']}  사냥 시작 / 일시정지\n"
+            f"{hk['battle']}  전투 시작 → 한 번 더 누르면 전투 완료(+1회)\n"
+            f"{hk['loot']}  전리품 추가 창\n"
+            f"{hk['client']}  클라 전환 (배지 클릭도 가능)\n\n"
+            "· 자동감지 ON: 전투 화면이 보이면 전투 시작, 필드로 돌아오면 완료 전투 +1\n"
+            "  첫 전투 때 사냥이 자동 시작되고, 전투 없이 설정 시간이 지나면\n"
+            "  마지막 전투가 끝난 시각으로 사냥이 자동 종료돼요 (⚙ 감지설정)\n"
+            "· 완료 전투 칸 우클릭: ±1 보정, 진행 중 전투 취소\n"
+            "· 전리품 칩 클릭 +1, 우클릭 -1/삭제/단가 수정\n"
+            "· 창 아무 곳이나 끌어서 이동, 우클릭 메뉴\n"
+            "· 단축키 변경: settings.json 의 hotkeys (예: \"CTRL+F9\")\n"
+            "· 단가: prices.csv (메뉴 → 시세표 다시 읽기)"), parent=self.root)
+
+    def _warn_hotkeys(self):
+        if self.hk.failed:
+            messagebox.showwarning(APP_NAME, "다른 프로그램이 이미 쓰고 있어 등록하지 못한 단축키: "
+                                   + ", ".join(self.hk.failed)
+                                   + "\nsettings.json 에서 다른 키로 바꿔 주세요.", parent=self.root)
+
+    # ------------------------------------------------------------ 동작
+    def toggle_run(self):
+        self.s.toggle_run()
+
+    def toggle_battle(self):
+        self.s.toggle_battle()
+
+    def next_client(self):
+        self.cur = (self.cur + 1) % len(self.sessions)
+        self._chip_sig = None
+        if self.loot_win and self.loot_win.winfo_exists():
+            self.refresh_loot_list()
+
+    def reset_session(self):
+        s = self.s
+        ans = messagebox.askyesnocancel(
+            APP_NAME, f"[{s.name}] 기록을 초기화합니다.\n\n예: hunt_log.csv 에 저장 후 초기화\n"
+                      "아니오: 저장하지 않고 초기화", parent=self.root)
+        if ans is None:
+            return
+        if ans:
+            append_log(P_LOG, s, self.db)
+        s.reset()
+        self._chip_sig = None
+        self.autosave(reschedule=False)
+
+    def handle_hotkeys(self):
+        try:
+            while True:
+                a = self.hk_q.get_nowait()
+                if a == "run":
+                    self.toggle_run()
+                elif a == "battle":
+                    self.toggle_battle()
+                elif a == "loot":
+                    self.open_add_loot()
+                elif a == "client":
+                    self.next_client()
+        except queue.Empty:
+            pass
+
+    # ------------------------------------------------------------ 자동 감지
+    def det_cfg(self, i):
+        return self.settings["detect"]["clients"].setdefault(str(i), {})
+
+    def get_detector(self, i):
+        d = self.detectors.get(i)
+        if d is None:
+            d = self.detectors[i] = Detector(self.det_cfg(i))
+        return d
+
+    def toggle_detect(self):
+        dc = self.settings["detect"]
+        if not self.get_detector(self.cur).ready():
+            dc["enabled"] = True
+            self.open_detect_settings()
+        else:
+            dc["enabled"] = not dc["enabled"]
+        for d in self.detectors.values():
+            d.state, d.cand, d.cand_n = None, None, 0
+        self.save_settings()
+
+    def detect_loop(self):
+        dc = self.settings["detect"]
+        try:
+            for i, sess in enumerate(self.sessions):
+                det = self.get_detector(i)
+                if not (dc["enabled"] and det.ready()):
+                    continue
+                thumb = capture_thumb(det.cfg["rect"])
+                tr = det.update(thumb, dc["max_diff"], dc["single_th"], dc["confirm"])
+                if tr:
+                    prev, new = tr
+                    if new == "battle":
+                        sess.battle_start()          # 사냥이 멈춰 있으면 자동 시작
+                    elif new == "field" and prev == "battle":
+                        sess.battle_end()            # 완료 전투 +1
+                idle = dc.get("idle_minutes") or 0
+                if idle and sess.running and sess.idle_seconds() > idle * 60:
+                    sess.pause(at=sess.last_battle_end)  # 마지막 전투 끝난 시각으로 사냥 종료
+            self.refresh_detect_status()
+        except Exception as ex:  # 감지 오류로 프로그램이 멈추지 않도록
+            print("detect error:", ex)
+        self.root.after(400, self.detect_loop)
+
+    def select_region(self, done, msg="전투 중에만 바뀌는 부분을 드래그하세요  (Esc 취소)"):
+        """화면 전체를 어둡게 덮고 드래그로 영역 선택 → done((x,y,w,h)) / 취소 시 done(None)"""
+        vx, vy, vw, vh = virtual_screen()
+        self.root.withdraw()
+        if self.det_win and self.det_win.winfo_exists():
+            self.det_win.withdraw()
+        ov = tk.Toplevel(self.root)
+        ov.overrideredirect(True)
+        ov.geometry(f"{vw}x{vh}+{vx}+{vy}")
+        ov.attributes("-topmost", True)
+        try:
+            ov.attributes("-alpha", 0.35)
+        except tk.TclError:
+            pass
+        cv = tk.Canvas(ov, bg="black", highlightthickness=0, cursor="crosshair")
+        cv.pack(fill="both", expand=True)
+        cv.create_text(vw // 2, 60, fill="white", font=F(16, True),
+                       text=msg)
+        st = {}
+
+        def finish(rect):
+            ov.destroy()
+            self.root.deiconify()
+            if self.det_win and self.det_win.winfo_exists():
+                self.det_win.deiconify()
+            done(rect)
+
+        def down(e):
+            st["x0"], st["y0"] = e.x, e.y
+            st["r"] = cv.create_rectangle(e.x, e.y, e.x, e.y, outline="#ff4d4d", width=2)
+
+        def move(e):
+            if "r" in st:
+                cv.coords(st["r"], st["x0"], st["y0"], e.x, e.y)
+
+        def up(e):
+            if "x0" not in st:
+                return
+            x0, x1 = sorted((st["x0"], e.x))
+            y0, y1 = sorted((st["y0"], e.y))
+            if x1 - x0 < 8 or y1 - y0 < 8:
+                return finish(None)
+            finish((vx + x0, vy + y0, x1 - x0, y1 - y0))
+
+        cv.bind("<ButtonPress-1>", down)
+        cv.bind("<B1-Motion>", move)
+        cv.bind("<ButtonRelease-1>", up)
+        ov.bind("<Escape>", lambda e: finish(None))
+        ov.after(50, ov.focus_force)
+
+    def open_detect_settings(self):
+        if self.det_win and self.det_win.winfo_exists():
+            self.det_win.lift()
+            return
+        w = tk.Toplevel(self.root)
+        w.title("자동 전투 감지 설정")
+        w.configure(bg=BG, padx=10, pady=8)
+        w.attributes("-topmost", True)
+        w.resizable(False, False)
+        w.geometry(f"+{self.root.winfo_x()}+{self.root.winfo_y() + self.root.winfo_height() + 4}")
+        self.det_win = w
+        dc = self.settings["detect"]
+
+        self.lb_det_title = tk.Label(w, bg=BG, fg=TEXT, font=F(10, True))
+        self.lb_det_title.grid(row=0, column=0, columnspan=3, sticky="w")
+        tk.Label(w, text="게임 화면에서 '전투 중'과 '필드'일 때 확실히 달라 보이는 부분을 고르세요.\n"
+                         "(전투 때만 나타나는 버튼·창 등. 이 측정기 창이 그 위를 가리지 않게 두세요)",
+                 bg=BG, fg=SUB, font=F(8), justify="left").grid(row=1, column=0, columnspan=3, sticky="w", pady=(2, 8))
+
+        def step(r, num, text, btn, cmd):
+            tk.Label(w, text=num, bg=BADGE, fg=TEXT, font=F(9, True), width=2).grid(row=r, column=0, sticky="w", pady=3)
+            tk.Label(w, text=text, bg=BG, fg=TEXT, font=F(9)).grid(row=r, column=1, sticky="w", padx=6)
+            b = self._btn(w, btn, cmd, pack=False)
+            b.grid(row=r, column=2, sticky="e")
+            v = tk.Label(w, text="", bg=BG, fg=DIM, font=F(8))
+            v.grid(row=r + 1, column=1, columnspan=2, sticky="w", padx=6)
+            return v
+
+        def set_rect():
+            def done(rect):
+                if rect:
+                    cfg = self.det_cfg(self.cur)
+                    cfg.clear()                      # 영역이 바뀌면 저장 화면도 다시
+                    cfg["rect"] = list(rect)
+                    self.detectors.pop(self.cur, None)
+                    self.save_settings()
+                self.refresh_detect_status(full=True)
+            self.select_region(done)
+
+        def save_ref(kind):
+            cfg = self.det_cfg(self.cur)
+            if not cfg.get("rect"):
+                messagebox.showinfo(APP_NAME, "먼저 ① 영역을 지정하세요.", parent=w)
+                return
+            th = capture_thumb(cfg["rect"])
+            if not th:
+                messagebox.showerror(APP_NAME, "화면을 캡처하지 못했어요.", parent=w)
+                return
+            cfg[kind] = th
+            self.detectors.pop(self.cur, None)
+            self.save_settings()
+            self.refresh_detect_status(full=True)
+
+        self.lb_det_rect = step(2, "1", "감지할 화면 영역", "영역 지정", set_rect)
+        self.lb_det_b = step(4, "2", "전투 중일 때 누르기", "전투 화면 저장", lambda: save_ref("battle"))
+        self.lb_det_f = step(6, "3", "필드(전투 아닐 때) 누르기", "필드 화면 저장", lambda: save_ref("field"))
+
+        box = tk.Frame(w, bg=PANEL, padx=8, pady=6)
+        box.grid(row=8, column=0, columnspan=3, sticky="we", pady=(8, 4))
+        tk.Label(box, text="현재 판정", bg=PANEL, fg=SUB, font=F(8)).pack(anchor="w")
+        self.lb_det_live = tk.Label(box, text="-", bg=PANEL, fg=TEXT, font=F(11, True))
+        self.lb_det_live.pack(anchor="w")
+        self.lb_det_nums = tk.Label(box, text="", bg=PANEL, fg=DIM, font=F(8))
+        self.lb_det_nums.pack(anchor="w")
+
+        opt = tk.Frame(w, bg=BG)
+        opt.grid(row=9, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        tk.Label(opt, text="전투 없이", bg=BG, fg=TEXT, font=F(9)).pack(side="left")
+        v_idle = tk.StringVar(value=str(dc["idle_minutes"]))
+        tk.Spinbox(opt, from_=0, to=60, width=4, textvariable=v_idle, font=F(9)).pack(side="left", padx=4)
+        tk.Label(opt, text="분 지나면 사냥 자동 종료 (0 = 끔)", bg=BG, fg=TEXT, font=F(9)).pack(side="left")
+        opt2 = tk.Frame(w, bg=BG)
+        opt2.grid(row=10, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        tk.Label(opt2, text="판정 허용 차이", bg=BG, fg=TEXT, font=F(9)).pack(side="left")
+        v_max = tk.StringVar(value=str(dc["max_diff"]))
+        tk.Spinbox(opt2, from_=5, to=120, width=4, textvariable=v_max, font=F(9)).pack(side="left", padx=4)
+        tk.Label(opt2, text="(판정 불가가 자주 뜨면 올리기)", bg=BG, fg=DIM, font=F(8)).pack(side="left")
+
+        def apply_opts(*_):
+            try:
+                dc["idle_minutes"] = max(0, int(v_idle.get()))
+                dc["max_diff"] = max(1, int(v_max.get()))
+                self.save_settings()
+            except ValueError:
+                pass
+        v_idle.trace_add("write", apply_opts)
+        v_max.trace_add("write", apply_opts)
+
+        bar = tk.Frame(w, bg=BG)
+        bar.grid(row=11, column=0, columnspan=3, sticky="we", pady=(10, 0))
+
+        def clear():
+            if messagebox.askyesno(APP_NAME, f"[{self.s.name}] 감지 설정을 지울까요?", parent=w):
+                self.det_cfg(self.cur).clear()
+                self.detectors.pop(self.cur, None)
+                self.save_settings()
+                self.refresh_detect_status(full=True)
+
+        self._btn(bar, "클라 전환", lambda: (self.next_client(), self.refresh_detect_status(full=True)))
+        self._btn(bar, "이 클라 감지 지우기", clear)
+        self._btn(bar, "닫기", w.destroy, side="right")
+        self.refresh_detect_status(full=True)
+
+    def refresh_detect_status(self, full=False):
+        w = self.det_win
+        if not (w and w.winfo_exists()):
+            return
+        cfg = self.det_cfg(self.cur)
+        det = self.get_detector(self.cur)
+        if full:
+            self.lb_det_title.config(text=f"[{self.s.name}] 자동 전투 감지")
+            r = cfg.get("rect")
+            self.lb_det_rect.config(text=f"✔ 위치 {r[0]},{r[1]}  크기 {r[2]}x{r[3]}" if r else "미지정",
+                                    fg=GREEN if r else DIM)
+            self.lb_det_b.config(text="✔ 저장됨" if cfg.get("battle") else "미저장", fg=GREEN if cfg.get("battle") else DIM)
+            self.lb_det_f.config(text="✔ 저장됨" if cfg.get("field") else "미저장", fg=GREEN if cfg.get("field") else DIM)
+        if not det.ready():
+            self.lb_det_live.config(text="설정 필요", fg=DIM)
+            self.lb_det_nums.config(text="①~③을 순서대로 해주세요 (②③ 둘 다 저장하면 가장 정확해요)")
+            return
+        if not self.settings["detect"]["enabled"]:
+            th = capture_thumb(cfg["rect"])
+            if th:
+                det.classify(th, self.settings["detect"]["max_diff"], self.settings["detect"]["single_th"])
+        raw = det.last.get("raw") if self.settings["detect"]["enabled"] else None
+        name = {"battle": ("전투 중", RED), "field": ("필드", GREEN), None: ("판정 불가", GOLD)}[raw]
+        if not self.settings["detect"]["enabled"]:
+            name = ("자동감지 꺼짐", DIM)
+        self.lb_det_live.config(text=name[0], fg=name[1])
+        b, f = det.last.get("battle"), det.last.get("field")
+        fmt = lambda v: "-" if v is None or v >= 999 else f"{v:.1f}"
+        self.lb_det_nums.config(text=f"전투 화면과 차이 {fmt(b)}  ·  필드 화면과 차이 {fmt(f)}  (작을수록 비슷)")
+
+    # ------------------------------------------------------------ 전리품 자동 인식 (OCR)
+    def loot_worker(self):
+        """별도 스레드: 클라별 메시지 영역을 주기적으로 OCR → 새 줄에서 아이템 찾기 → loot_q"""
+        eng = WinOcr()
+        self.ocr_status = "OCR 사용 가능" if eng.ok else eng.err
+        if eng.ok and not eng.pil:
+            self.ocr_status += " (Pillow 없음: 확대·반전 안 됨)"
+        trackers = {}
+        parser = LootParser(self.db)
+        while True:
+            lc = self.settings["loot_ocr"]
+            try:
+                interval = max(0.3, float(lc.get("interval", 1.0)))
+            except (TypeError, ValueError):
+                interval = 1.0
+            if lc.get("enabled") and eng.ok:
+                parser.keywords = [k.replace(" ", "") for k in lc.get("keywords", []) if k.strip()]
+                for i in range(len(self.sessions)):
+                    cfg = lc["clients"].get(str(i)) or {}
+                    rect = cfg.get("rect")
+                    if not rect:
+                        continue
+                    try:
+                        lines = eng.read(rect, int(lc.get("scale", 2)), bool(cfg.get("invert")))
+                    except Exception as ex:
+                        self.loot_q.put(("error", i, str(ex)))
+                        continue
+                    if lines is None:
+                        continue
+                    key = (i, tuple(rect))
+                    tr = trackers.get(key)
+                    if tr is None:
+                        tr = trackers[key] = LineTracker()
+                    new = tr.feed(lines)
+                    self.loot_q.put(("lines", i, lines))
+                    for ln in new:
+                        r = parser.parse(ln)
+                        if r:
+                            self.loot_q.put(("loot", i, r, ln))
+            else:
+                trackers.clear()   # 다시 켤 때 화면에 남은 메시지를 중복으로 세지 않게
+            time.sleep(interval)
+
+    def handle_loot_queue(self):
+        changed = False
+        try:
+            while True:
+                msg = self.loot_q.get_nowait()
+                kind, i = msg[0], msg[1]
+                if kind == "lines":
+                    self.ocr_lines[i] = msg[2]
+                elif kind == "error":
+                    self.ocr_lines[i] = [f"(오류) {msg[2]}"]
+                elif kind == "loot" and i < len(self.sessions):
+                    (name, qty, known), line = msg[2], msg[3]
+                    if not known and name not in self.db.items:
+                        self.db.set_price(name, 0, "직접입력")   # 단가 미등록(빨간색)으로 추가
+                    self.sessions[i].add_loot(name, qty)
+                    self.loot_log.appendleft((time.strftime("%H:%M:%S"), i, name, qty, line))
+                    changed = True
+        except queue.Empty:
+            pass
+        if changed:
+            self._chip_sig = None
+            if self.loot_win and self.loot_win.winfo_exists():
+                self.refresh_loot_list()
+            self.refresh_ocr_window(log=True)
+
+    def toggle_ocr(self):
+        lc = self.settings["loot_ocr"]
+        if not lc["clients"].get(str(self.cur), {}).get("rect"):
+            lc["enabled"] = True
+            self.open_ocr_settings()
+        else:
+            lc["enabled"] = not lc["enabled"]
+        self.save_settings()
+
+    def open_ocr_settings(self):
+        if self.ocr_win and self.ocr_win.winfo_exists():
+            self.ocr_win.lift()
+            return
+        lc = self.settings["loot_ocr"]
+        w = tk.Toplevel(self.root)
+        w.title("전리품 자동 인식 설정")
+        w.configure(bg=BG, padx=10, pady=8)
+        w.attributes("-topmost", True)
+        w.resizable(False, False)
+        w.geometry(f"+{self.root.winfo_x()}+{self.root.winfo_y() + self.root.winfo_height() + 4}")
+        self.ocr_win = w
+
+        self.lb_ocr_title = tk.Label(w, bg=BG, fg=TEXT, font=F(10, True))
+        self.lb_ocr_title.grid(row=0, column=0, columnspan=3, sticky="w")
+        tk.Label(w, text="아이템을 얻을 때 '○○을(를) 획득' 같은 메시지가 뜨는 창(채팅/시스템 메시지)을 지정하세요.\n"
+                         "새로 올라온 줄만 읽어서 전리품 목록에 자동으로 더해요.",
+                 bg=BG, fg=SUB, font=F(8), justify="left").grid(row=1, column=0, columnspan=3, sticky="w", pady=(2, 6))
+        self.lb_ocr_status = tk.Label(w, text="", bg=BG, fg=DIM, font=F(8))
+        self.lb_ocr_status.grid(row=2, column=0, columnspan=3, sticky="w")
+
+        tk.Label(w, text="1", bg=BADGE, fg=TEXT, font=F(9, True), width=2).grid(row=3, column=0, sticky="w", pady=4)
+        tk.Label(w, text="메시지 영역", bg=BG, fg=TEXT, font=F(9)).grid(row=3, column=1, sticky="w", padx=6)
+
+        def set_rect():
+            def done(rect):
+                if rect:
+                    cfg = lc["clients"].setdefault(str(self.cur), {})
+                    cfg["rect"] = list(rect)
+                    self.save_settings()
+                self.refresh_ocr_window(full=True)
+            self.select_region(done, "아이템 획득 메시지가 뜨는 창을 드래그하세요  (Esc 취소)")
+        self._btn(w, "영역 지정", set_rect, pack=False).grid(row=3, column=2, sticky="e")
+        self.lb_ocr_rect = tk.Label(w, text="", bg=BG, fg=DIM, font=F(8))
+        self.lb_ocr_rect.grid(row=4, column=1, columnspan=2, sticky="w", padx=6)
+
+        opt = tk.Frame(w, bg=BG)
+        opt.grid(row=5, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        self.v_invert = tk.BooleanVar(value=False)
+
+        def set_invert():
+            lc["clients"].setdefault(str(self.cur), {})["invert"] = self.v_invert.get()
+            self.save_settings()
+        tk.Checkbutton(opt, text="색 반전 (어두운 바탕의 밝은 글씨가 잘 안 읽힐 때)", variable=self.v_invert,
+                       command=set_invert, bg=BG, fg=TEXT, selectcolor=PANEL, activebackground=BG,
+                       activeforeground=TEXT, font=F(8)).pack(side="left")
+        opt2 = tk.Frame(w, bg=BG)
+        opt2.grid(row=6, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        tk.Label(opt2, text="획득 문구", bg=BG, fg=TEXT, font=F(9)).pack(side="left")
+        v_kw = tk.StringVar(value=", ".join(lc["keywords"]))
+        tk.Entry(opt2, textvariable=v_kw, width=22, font=F(9), bg=PANEL, fg=TEXT, insertbackground=TEXT,
+                 relief="flat").pack(side="left", padx=4)
+        tk.Label(opt2, text="(쉼표로 구분, 비우면 아이템 이름만 보고 판단)", bg=BG, fg=DIM, font=F(8)).pack(side="left")
+
+        def set_kw(*_):
+            lc["keywords"] = [k.strip() for k in v_kw.get().split(",") if k.strip()]
+            self.save_settings()
+        v_kw.trace_add("write", set_kw)
+
+        box = tk.Frame(w, bg=PANEL, padx=8, pady=6)
+        box.grid(row=7, column=0, columnspan=3, sticky="we", pady=(8, 4))
+        tk.Label(box, text="지금 읽히는 글자 (OCR 결과)", bg=PANEL, fg=SUB, font=F(8)).pack(anchor="w")
+        self.tx_ocr = tk.Text(box, width=58, height=6, bg=PANEL, fg=TEXT, font=F(8), relief="flat",
+                              highlightthickness=0)
+        self.tx_ocr.pack(fill="x")
+        box2 = tk.Frame(w, bg=PANEL, padx=8, pady=6)
+        box2.grid(row=8, column=0, columnspan=3, sticky="we", pady=(0, 4))
+        tk.Label(box2, text="자동으로 추가된 전리품 (잘못 들어갔으면 골라서 취소)", bg=PANEL, fg=SUB, font=F(8)).pack(anchor="w")
+        self.lst_ocr_log = tk.Listbox(box2, height=6, bg=PANEL, fg=TEXT, font=F(8), relief="flat",
+                                      highlightthickness=0, selectbackground=BADGE, activestyle="none")
+        self.lst_ocr_log.pack(fill="x")
+
+        def undo():
+            sel = self.lst_ocr_log.curselection()
+            if not sel:
+                return
+            t, i, name, qty, line = list(self.loot_log)[sel[0]]
+            self.sessions[i].add_loot(name, -qty)
+            del self.loot_log[sel[0]]
+            self._chip_sig = None
+            self.refresh_ocr_window(log=True)
+
+        bar = tk.Frame(w, bg=BG)
+        bar.grid(row=9, column=0, columnspan=3, sticky="we", pady=(6, 0))
+        self._btn(bar, "선택 취소", undo)
+        self._btn(bar, "클라 전환", lambda: (self.next_client(), self.refresh_ocr_window(full=True)))
+        self._btn(bar, "닫기", w.destroy, side="right")
+        self.refresh_ocr_window(full=True, log=True)
+        self._ocr_live()
+
+    def _ocr_live(self):
+        if self.ocr_win and self.ocr_win.winfo_exists():
+            self.refresh_ocr_window()
+            self.ocr_win.after(700, self._ocr_live)
+
+    def refresh_ocr_window(self, full=False, log=False):
+        w = self.ocr_win
+        if not (w and w.winfo_exists()):
+            return
+        lc = self.settings["loot_ocr"]
+        cfg = lc["clients"].get(str(self.cur), {})
+        if full:
+            self.lb_ocr_title.config(text=f"[{self.s.name}] 전리품 자동 인식")
+            r = cfg.get("rect")
+            self.lb_ocr_rect.config(text=f"✔ 위치 {r[0]},{r[1]}  크기 {r[2]}x{r[3]}" if r else "미지정",
+                                    fg=GREEN if r else DIM)
+            self.v_invert.set(bool(cfg.get("invert")))
+        on = "켜짐" if lc["enabled"] else "꺼짐 (하단 버튼으로 켜기)"
+        self.lb_ocr_status.config(text=f"상태: {on} · {self.ocr_status}",
+                                  fg=RED if "못" in self.ocr_status or "없어요" in self.ocr_status else DIM)
+        lines = self.ocr_lines.get(self.cur)
+        txt = "\n".join(lines[-6:]) if lines else ("영역을 지정하면 여기에 읽힌 글자가 보여요" if not cfg.get("rect") else "(읽힌 글자 없음)")
+        if self.tx_ocr.get("1.0", "end-1c") != txt:
+            self.tx_ocr.delete("1.0", "end")
+            self.tx_ocr.insert("1.0", txt)
+        if log or full:
+            self.lst_ocr_log.delete(0, "end")
+            for t, i, name, qty, line in self.loot_log:
+                self.lst_ocr_log.insert("end", f"{t}  [{self.sessions[i].name if i < len(self.sessions) else i}]  "
+                                               f"{name} x{qty}   ← {line[:28]}")
+
+    # ------------------------------------------------------------ 자동 업데이트
+    def update_worker(self):
+        try:
+            info = updater.check(REPO, VERSION)
+        except Exception:
+            return
+        if info:
+            self.update_info = info
+            self.root.after(0, self._show_update)
+
+    def _show_update(self):
+        v = self.update_info["version"]
+        self.bt_update.config(text=f"⬆ v{v} 업데이트")
+        self.bt_update.pack(side="right", padx=(0, 3))
+
+    def check_update_now(self):
+        if not REPO:
+            messagebox.showinfo(APP_NAME, f"현재 버전 v{VERSION}\n직접 빌드한 버전이라 자동 업데이트를 쓰지 않아요.",
+                                parent=self.root)
+            return
+        try:
+            info = updater.check(REPO, VERSION)
+        except Exception as ex:
+            messagebox.showerror(APP_NAME, f"업데이트 확인 실패: {ex}", parent=self.root)
+            return
+        if not info:
+            messagebox.showinfo(APP_NAME, f"최신 버전이에요 (v{VERSION})", parent=self.root)
+            return
+        self.update_info = info
+        self._show_update()
+        self.start_update()
+
+    def start_update(self):
+        info = self.update_info
+        if not info:
+            return
+        notes = info["notes"][:600] or "(변경 내용 없음)"
+        if not messagebox.askyesno(APP_NAME, f"새 버전 v{info['version']} (현재 v{VERSION})\n\n{notes}\n\n"
+                                             "지금 업데이트할까요? 기록은 자동 저장되고 프로그램이 다시 켜져요.",
+                                   parent=self.root):
+            return
+        if not updater.can_self_update():
+            webbrowser.open(f"https://github.com/{REPO}/releases/latest")
+            return
+        self.bt_update.config(text="내려받는 중… 0%")
+
+        def prog(got, total):
+            if total:
+                self.root.after(0, lambda: self.bt_update.config(text=f"내려받는 중… {got * 100 // total}%"))
+
+        def work():
+            try:
+                new = updater.download(info, prog)
+            except Exception as ex:
+                err = str(ex)
+                self.root.after(0, lambda: (messagebox.showerror(APP_NAME, f"업데이트 실패: {err}", parent=self.root),
+                                            self._show_update()))
+                return
+            self.root.after(0, lambda: self._finish_update(new))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _finish_update(self, new):
+        self.autosave(reschedule=False)
+        self.save_settings()
+        updater.apply_and_restart(new)
+        self.root.destroy()
+
+    # ------------------------------------------------------------ 화면 갱신
+    def tick(self):
+        self.handle_hotkeys()
+        self.handle_loot_queue()
+        s = self.s
+        self.lb_time.config(text=fmt_hms(s.elapsed()), fg=TEXT if s.running else DIM)
+        self.lb_btime.config(text=fmt_hms(s.battle_time()), fg=RED if s.battle_active else TEXT)
+        self.lb_ntime.config(text=fmt_hms(s.nonbattle_time()))
+        st = (s.started_at or "")[11:] or "--:--:--"
+        en = "진행 중" if s.running else ((s.ended_at or "")[11:] or "--:--:--")
+        self.lb_clock.config(text=f"시작 {st}   ·   종료 {en}")
+        dc = self.settings["detect"]
+        det = self.detectors.get(self.cur)
+        auto_ok = dc["enabled"] and det is not None and det.ready()
+        self.bt_auto.config(text="◉ 전투감지 ON" if auto_ok else ("○ 전투감지 OFF" if not dc["enabled"] else "○ 전투감지 미설정"),
+                            fg=GREEN if auto_ok else SUB)
+        lc = self.settings["loot_ocr"]
+        ocr_ok = lc["enabled"] and bool(lc["clients"].get(str(self.cur), {}).get("rect"))
+        self.bt_ocr.config(text="◉ 전리품인식 ON" if ocr_ok else ("○ 전리품인식 OFF" if not lc["enabled"] else "○ 전리품인식 미설정"),
+                           fg=GREEN if ocr_ok else SUB)
+        self.lb_battles.config(text=str(s.battles))
+        if s.battle_active:
+            cur = s.battle_time() - getattr(s, "_battle_start_acc", 0)
+            self.lb_battles_sub.config(text=f"전투 중 {cur:.0f}초", fg=RED)
+        else:
+            if s.running and auto_ok and dc["idle_minutes"]:
+                left = dc["idle_minutes"] * 60 - s.idle_seconds()
+                self.lb_battles_sub.config(text=f"대기 (자동종료 {int(left // 60)}:{int(left % 60):02d})", fg=DIM)
+            else:
+                self.lb_battles_sub.config(text="대기" if s.running else "일시정지", fg=DIM)
+        self.lb_avg.config(text=f"{s.avg_battle():.2f}")
+        self.lb_avg_sub.config(text=f"최근 {s.last_battle:.2f}초" if s.battles else " ")
+        n, u = fmt_money(s.profit(self.db))
+        self.lb_profit.config(text=n)
+        self.lb_profit_u.config(text=u)
+        sub = f"시간당 {fmt_money_short(s.per_hour(self.db))}"
+        if s.battles:
+            sub += f" · 100전투 {fmt_money_short(s.per_100(self.db))}"
+        self.lb_profit_sub.config(text=sub)
+        sang, yuk = s.profit_split(self.db)
+        self.lb_sang.config(text=f"상재 {fmt_money_short(sang)}")
+        self.lb_yuk.config(text=f"육의전 {fmt_money_short(yuk)}")
+        self.lb_badge.config(text=s.name)
+        self.dot.itemconfig(self.dot_id, fill=RED if s.battle_active else (GREEN if s.running else DIM))
+        self.bt_run.config(text=("⏸ 정지 " if s.running else "▶ 시작 ") + self.settings["hotkeys"]["run"])
+        self.bt_battle.config(text=("■ 전투완료 " if s.battle_active else "⚔ 전투 ") + self.settings["hotkeys"]["battle"],
+                              fg=RED if s.battle_active else TEXT)
+        self.render_chips()
+        self.root.after(200, self.tick)
+
+    def render_chips(self):
+        items = self.s.loot_sorted(self.db)
+        sig = (self.cur, tuple(items))
+        if sig == self._chip_sig:
+            return
+        self._chip_sig = sig
+        for w in self.chips.winfo_children():
+            w.destroy()
+        if not items:
+            tk.Label(self.chips, text=f"전리품 없음 ({self.settings['hotkeys']['loot']}로 추가)",
+                     bg=PANEL, fg=DIM, font=F(8)).pack(pady=6)
+            return
+        MAX = 6
+        for i, (name, qty) in enumerate(items[:MAX]):
+            c = tk.Frame(self.chips, bg=CHIP, cursor="hand2")
+            c.grid(row=0, column=i, padx=2, sticky="n")
+            short = name if len(name) <= 5 else name[:4] + "…"
+            a = tk.Label(c, text=short, bg=CHIP, fg=TEXT, font=F(8), width=6)
+            col = (YUK if self.db.kind(name) == "육의전" else GOLD) if self.db.price(name) else RED
+            b = tk.Label(c, text=f"x{qty}", bg=CHIP, fg=col, font=F(8, True))
+            a.pack(padx=2, pady=(2, 0))
+            b.pack(pady=(0, 2))
+            for w in (c, a, b):
+                w.bind("<Button-1>", lambda e, n=name: self.s.add_loot(n, 1))
+                w.bind("<Button-3>", lambda e, n=name: self._chip_menu(e, n))
+        if len(items) > MAX:
+            more = tk.Label(self.chips, text=f"+{len(items) - MAX}", bg=PANEL, fg=SUB,
+                            font=F(10, True), cursor="hand2")
+            more.grid(row=0, column=MAX, padx=4)
+            more.bind("<Button-1>", lambda e: self.open_loot_list())
+
+    def _chip_menu(self, e, name):
+        p = self.db.price(name)
+        m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label=f"{name}  (단가 {p:,})", state="disabled")
+        m.add_command(label="+1", command=lambda: self.s.add_loot(name, 1))
+        m.add_command(label="-1", command=lambda: self.s.add_loot(name, -1))
+        m.add_command(label="삭제", command=lambda: self.s.add_loot(name, -10 ** 9))
+        m.add_command(label="단가 수정…", command=lambda: self.open_add_loot(name, qty=0))
+        m.tk_popup(e.x_root, e.y_root)
+        return "break"
+
+    # ------------------------------------------------------------ 전리품 추가 창
+    def open_add_loot(self, preset="", qty=1):
+        w = tk.Toplevel(self.root)
+        w.title("전리품 추가")
+        w.configure(bg=BG)
+        w.attributes("-topmost", True)
+        w.resizable(False, False)
+        x, y = self.root.winfo_x(), self.root.winfo_y() + self.root.winfo_height() + 4
+        w.geometry(f"+{x}+{y}")
+
+        def lab(t):
+            return tk.Label(w, text=t, bg=BG, fg=SUB, font=F(9))
+
+        lab("아이템 (검색)").grid(row=0, column=0, sticky="w", padx=8, pady=(8, 0))
+        v_name = tk.StringVar(value=preset)
+        e_name = tk.Entry(w, textvariable=v_name, font=F(10), width=26, bg=PANEL, fg=TEXT,
+                          insertbackground=TEXT, relief="flat")
+        e_name.grid(row=1, column=0, columnspan=3, padx=8, sticky="we")
+        lst = tk.Listbox(w, height=8, font=F(9), bg=PANEL, fg=TEXT, selectbackground=BADGE,
+                         relief="flat", highlightthickness=0, activestyle="none")
+        lst.grid(row=2, column=0, columnspan=3, padx=8, pady=4, sticky="we")
+
+        lab("수량").grid(row=3, column=0, sticky="w", padx=8)
+        lab("단가(원)").grid(row=3, column=1, sticky="w")
+        v_qty = tk.StringVar(value=str(qty))
+        v_price = tk.StringVar()
+        e_qty = tk.Entry(w, textvariable=v_qty, font=F(10), width=6, bg=PANEL, fg=TEXT,
+                         insertbackground=TEXT, relief="flat")
+        e_price = tk.Entry(w, textvariable=v_price, font=F(10), width=14, bg=PANEL, fg=TEXT,
+                           insertbackground=TEXT, relief="flat")
+        e_qty.grid(row=4, column=0, sticky="w", padx=8)
+        e_price.grid(row=4, column=1, columnspan=2, sticky="w")
+        info = tk.Label(w, text=" ", bg=BG, fg=DIM, font=F(8))
+        info.grid(row=5, column=0, columnspan=3, sticky="w", padx=8)
+        v_kind = tk.StringVar(value="상재")
+        kbox = tk.Frame(w, bg=BG)
+        kbox.grid(row=4, column=2, sticky="e", padx=8)
+        for k, col in (("상재", GOLD), ("육의전", YUK)):
+            tk.Radiobutton(kbox, text=k, value=k, variable=v_kind, bg=BG, fg=col, selectcolor=PANEL,
+                           activebackground=BG, activeforeground=col, font=F(8, True)).pack(side="left")
+
+        recent_box = tk.Frame(w, bg=BG)
+        recent_box.grid(row=6, column=0, columnspan=3, sticky="w", padx=6, pady=(2, 0))
+        for name in self.recent[:8]:
+            b = tk.Label(recent_box, text=name if len(name) <= 7 else name[:6] + "…", bg=CHIP, fg=TEXT,
+                         font=F(8), padx=4, pady=1, cursor="hand2")
+            b.pack(side="left", padx=2)
+            b.bind("<Button-1>", lambda e, n=name: (v_name.set(n), fill_price(n), e_qty.focus_set(),
+                                                    e_qty.select_range(0, "end")))
+
+        def fill_price(name):
+            if name in self.db.items:
+                it = self.db.items[name]
+                v_price.set(f"{it['price']:,}" if it["price"] else "")
+                v_kind.set(self.db.kind(name))
+                info.config(text=f"구분: {it['kind'] or '-'}" + ("" if it["price"] else "  ⚠ 단가 미등록 — 입력하면 저장돼요"),
+                            fg=DIM if it["price"] else RED)
+            else:
+                v_price.set("")
+                info.config(text="새 아이템 — 단가를 입력하면 시세표에 저장돼요", fg=GOLD)
+
+        def refresh(*_):
+            lst.delete(0, "end")
+            for n in self.db.search(v_name.get()):
+                lst.insert("end", f"{n}   ({self.db.price(n):,})" if self.db.price(n) else f"{n}   (단가 없음)")
+            n = v_name.get().strip()
+            if n in self.db.items:
+                fill_price(n)
+            else:
+                v_price.set("")
+                info.config(text="새 아이템이면 단가를 입력하세요 (시세표에 저장)" if n else " ", fg=GOLD)
+
+        def pick(_=None):
+            sel = lst.curselection()
+            if not sel and lst.size():
+                sel = (0,)
+            if sel:
+                n = lst.get(sel[0]).split("   (")[0]
+                v_name.set(n)
+                fill_price(n)
+            e_qty.focus_set()
+            e_qty.select_range(0, "end")
+
+        def submit(_=None):
+            name = v_name.get().strip()
+            if not name:
+                return
+            try:
+                q = int(v_qty.get() or "0")
+            except ValueError:
+                q = 1
+            ptxt = v_price.get().replace(",", "").strip()
+            try:
+                p = int(float(ptxt)) if ptxt else self.db.price(name)
+            except ValueError:
+                p = self.db.price(name)
+            old_kind = self.db.items.get(name, {}).get("kind", "")
+            if v_kind.get() == "육의전":
+                kind = "육의전"
+            else:
+                kind = old_kind if old_kind and old_kind != "육의전" else "직접입력"
+            if name not in self.db.items or p != self.db.price(name) or kind != old_kind:
+                self.db.set_price(name, p, kind)
+            if q:
+                self.s.add_loot(name, q)
+                if name in self.recent:
+                    self.recent.remove(name)
+                self.recent.insert(0, name)
+                del self.recent[12:]
+            self._chip_sig = None
+            if self.loot_win and self.loot_win.winfo_exists():
+                self.refresh_loot_list()
+            w.destroy()
+
+        v_name.trace_add("write", refresh)
+        e_name.bind("<Down>", lambda e: (lst.focus_set(), lst.selection_set(0)))
+        e_name.bind("<Return>", pick)
+        lst.bind("<Return>", pick)
+        lst.bind("<Double-Button-1>", pick)
+        e_qty.bind("<Return>", submit)
+        e_price.bind("<Return>", submit)
+        w.bind("<Escape>", lambda e: w.destroy())
+
+        btns = tk.Frame(w, bg=BG)
+        btns.grid(row=7, column=0, columnspan=3, sticky="e", padx=8, pady=8)
+        self._btn(btns, "추가 (Enter)", submit)
+        self._btn(btns, "닫기 (Esc)", w.destroy)
+
+        refresh()
+        if preset:
+            fill_price(preset)
+            (e_price if qty == 0 else e_qty).focus_force()
+        else:
+            w.after(50, e_name.focus_force)
+
+    # ------------------------------------------------------------ 전리품 전체 목록
+    def open_loot_list(self):
+        if self.loot_win and self.loot_win.winfo_exists():
+            self.loot_win.lift()
+            self.refresh_loot_list()
+            return
+        w = tk.Toplevel(self.root)
+        w.title("획득 전리품 목록")
+        w.configure(bg=BG)
+        w.attributes("-topmost", True)
+        st = ttk.Style(w)
+        st.theme_use("clam")
+        st.configure("L.Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT,
+                     font=F(9), rowheight=22, borderwidth=0)
+        st.configure("L.Treeview.Heading", background=CHIP, foreground=SUB, font=F(9, True))
+        st.map("L.Treeview", background=[("selected", BADGE)])
+        tv = ttk.Treeview(w, columns=("k", "q", "p", "t"), style="L.Treeview", height=14)
+        tv.heading("#0", text="아이템")
+        tv.heading("k", text="구분")
+        tv.column("k", width=60, anchor="center")
+        tv.tag_configure("yuk", foreground=YUK)
+        tv.heading("q", text="수량")
+        tv.heading("p", text="단가")
+        tv.heading("t", text="합계")
+        tv.column("#0", width=190)
+        tv.column("q", width=60, anchor="e")
+        tv.column("p", width=110, anchor="e")
+        tv.column("t", width=110, anchor="e")
+        tv.pack(fill="both", expand=True, padx=6, pady=6)
+        self.lb_list_total = tk.Label(w, text="", bg=BG, fg=GOLD, font=F(10, True))
+        self.lb_list_total.pack(anchor="e", padx=10)
+        bar = tk.Frame(w, bg=BG)
+        bar.pack(fill="x", padx=6, pady=6)
+
+        def sel_name():
+            s = tv.selection()
+            return tv.item(s[0], "text") if s else None
+
+        def change(d):
+            n = sel_name()
+            if n:
+                self.s.add_loot(n, d)
+                self.refresh_loot_list(keep=n)
+
+        self._btn(bar, "+1", lambda: change(1))
+        self._btn(bar, "-1", lambda: change(-1))
+        self._btn(bar, "+10", lambda: change(10))
+        self._btn(bar, "삭제", lambda: change(-10 ** 9))
+        self._btn(bar, "단가 수정", lambda: sel_name() and self.open_add_loot(sel_name(), qty=0))
+        self._btn(bar, "닫기", w.destroy, side="right")
+        tv.bind("<Double-Button-1>", lambda e: change(1))
+        self.loot_win, self.loot_tv = w, tv
+        self.refresh_loot_list()
+
+    def refresh_loot_list(self, keep=None):
+        tv = self.loot_tv
+        tv.delete(*tv.get_children())
+        items = sorted(self.s.loot.items(), key=lambda kv: (self.db.kind(kv[0]) != "육의전", -self.db.price(kv[0]) * kv[1]))
+        for n, q in items:
+            p = self.db.price(n)
+            k = self.db.kind(n)
+            iid = tv.insert("", "end", text=n, values=(k, f"{q:,}", f"{p:,}" if p else "미등록", f"{p * q:,}"),
+                            tags=("yuk",) if k == "육의전" else ())
+            if n == keep:
+                tv.selection_set(iid)
+        self.loot_win.title(f"획득 전리품 목록 - {self.s.name}")
+        sang, yuk = self.s.profit_split(self.db)
+        self.lb_list_total.config(text=f"상재 {sang:,}원   ·   육의전 {yuk:,}원   ·   합계 {sang + yuk:,}원")
+        self._chip_sig = None
+
+    # ------------------------------------------------------------ 저장/종료
+    def save_settings(self):
+        self.settings["pos"] = [self.root.winfo_x(), self.root.winfo_y()]
+        try:
+            save_json(P_SETTINGS, self.settings)
+        except OSError:
+            pass
+
+    def autosave(self, reschedule=True):
+        try:
+            save_json(P_SESSION, {"current": self.cur, "recent": self.recent,
+                                  "sessions": [s.to_dict() for s in self.sessions]})
+        except OSError:
+            pass
+        if reschedule:
+            self.root.after(15000, self.autosave)
+
+    def quit(self):
+        self.autosave(reschedule=False)
+        self.save_settings()
+        self.root.destroy()
+
+    def run(self):
+        self.root.mainloop()
+
+
+def ensure_files():
+    if not os.path.exists(P_SETTINGS):
+        save_json(P_SETTINGS, DEFAULT_SETTINGS)
+    if not os.path.exists(P_PRICES):
+        seed = os.path.join(getattr(sys, "_MEIPASS", BASE), "prices_seed.csv")
+        if os.path.exists(seed):
+            with open(seed, encoding="utf-8-sig") as src, open(P_PRICES, "w", encoding="utf-8-sig") as dst:
+                dst.write(src.read())
+        else:
+            PriceDB(P_PRICES).save()
+
+
+if __name__ == "__main__":
+    set_dpi_aware()
+    ensure_files()
+    App().run()

@@ -1,0 +1,87 @@
+# -*- coding: utf-8 -*-
+"""GitHub Releases 최신 버전 확인 → exe 내려받기 → 프로그램 종료 후 교체·재실행"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.request
+
+API = "https://api.github.com/repos/{}/releases/latest"
+UA = {"User-Agent": "GeosangHunt-Updater", "Accept": "application/vnd.github+json"}
+
+
+def parse_ver(v):
+    nums = [int(x) for x in re.findall(r"\d+", v or "")[:3]]
+    return tuple(nums + [0] * (3 - len(nums)))
+
+
+def check(repo, current, timeout=8):
+    """새 버전이 있으면 dict, 없으면 None. 네트워크 오류는 예외"""
+    if not repo:
+        return None
+    req = urllib.request.Request(API.format(repo), headers=UA)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = json.load(r)
+    tag = data.get("tag_name", "")
+    if parse_ver(tag) <= parse_ver(current):
+        return None
+    asset = next((a for a in data.get("assets", []) if a["name"].lower().endswith(".exe")), None)
+    if not asset:
+        return None
+    return {
+        "version": tag.lstrip("vV"),
+        "url": asset["browser_download_url"],
+        "sha256": (asset.get("digest") or "").split(":")[-1].lower() if asset.get("digest") else "",
+        "size": asset.get("size", 0),
+        "notes": (data.get("body") or "").strip(),
+    }
+
+
+def can_self_update():
+    return os.name == "nt" and getattr(sys, "frozen", False)
+
+
+def download(info, progress=None):
+    """exe 옆에 .update.exe 로 받기. 해시 불일치 시 삭제하고 예외"""
+    exe = sys.executable
+    new = os.path.splitext(exe)[0] + ".update.exe"
+    h = hashlib.sha256()
+    req = urllib.request.Request(info["url"], headers={"User-Agent": UA["User-Agent"]})
+    with urllib.request.urlopen(req, timeout=30) as r, open(new, "wb") as f:
+        total = int(r.headers.get("Content-Length") or info.get("size") or 0)
+        got = 0
+        while True:
+            chunk = r.read(256 * 1024)
+            if not chunk:
+                break
+            f.write(chunk)
+            h.update(chunk)
+            got += len(chunk)
+            if progress:
+                progress(got, total)
+    if info.get("sha256") and h.hexdigest() != info["sha256"]:
+        os.remove(new)
+        raise ValueError("내려받은 파일이 손상됐어요 (해시 불일치). 다시 시도해 주세요.")
+    return new
+
+
+def apply_and_restart(new):
+    """이 프로세스가 끝나길 기다렸다가 exe 교체 후 재실행하는 배치 실행. 호출 후 앱은 바로 종료할 것"""
+    exe = sys.executable
+    pid = os.getpid()
+    bat = os.path.join(os.path.dirname(exe), "_geosang_update.bat")
+    script = (
+        "@echo off\r\n"
+        ":wait\r\n"
+        f'tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul && (timeout /t 1 /nobreak >nul & goto wait)\r\n'
+        "set n=0\r\n"
+        ":move\r\n"
+        f'move /y "{new}" "{exe}" >nul 2>&1 || (set /a n+=1 & timeout /t 1 /nobreak >nul & if %n% lss 10 goto move)\r\n'
+        f'start "" "{exe}"\r\n'
+        'del "%~f0"\r\n'
+    )
+    with open(bat, "w", encoding="mbcs") as f:  # 경로에 한글이 있어도 cmd가 읽을 수 있게 ANSI로
+        f.write(script)
+    subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000, close_fds=True)  # 창 없이 실행

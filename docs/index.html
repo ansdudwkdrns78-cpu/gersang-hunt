@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>거상 사냥 측정기</title>
+<meta name="description" content="거상 반자사 사냥 시간·전투 수·전리품·누적 수익을 자동으로 측정하는 Windows 오버레이 프로그램">
+<style>
+  :root{
+    --bg:#0f1115; --panel:#1c1f26; --panel2:#23262d; --line:#343944;
+    --text:#eef0f3; --sub:#9ba1ac; --dim:#6c727d;
+    --gold:#f0c46a; --yuk:#7fb3ff; --red:#ff6b6b; --green:#5fd38d;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+       font-family:"Pretendard","Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif;line-height:1.6}
+  a{color:var(--gold)}
+  .wrap{max-width:1040px;margin:0 auto;padding:0 24px}
+  header{padding:72px 0 40px;display:grid;grid-template-columns:1.05fr 1fr;gap:48px;align-items:center}
+  .eyebrow{color:var(--gold);font-weight:700;letter-spacing:.08em;font-size:13px}
+  h1{font-size:44px;line-height:1.15;margin:10px 0 16px;letter-spacing:-.02em}
+  .lead{color:var(--sub);font-size:17px;margin:0 0 28px}
+  .dl{display:inline-flex;align-items:center;gap:12px;background:var(--gold);color:#1b1408;
+      font-weight:800;font-size:17px;padding:15px 26px;border-radius:12px;text-decoration:none}
+  .dl:hover{filter:brightness(1.07)}
+  .meta{color:var(--dim);font-size:13px;margin-top:12px}
+  .meta b{color:var(--sub)}
+
+  /* 프로그램 화면 미리보기 */
+  .mock{background:#15171c;border:1px solid var(--line);border-radius:10px;padding:6px;
+        box-shadow:0 30px 80px rgba(0,0,0,.5);font-variant-numeric:tabular-nums}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+  .p{background:var(--panel2);border:1px solid #3b404b;border-radius:3px;text-align:center;padding:4px 8px 6px}
+  .t{color:var(--sub);font-size:11px}
+  .big{font-size:26px;font-weight:800}
+  .u{font-size:11px;color:var(--sub);margin-left:3px}
+  .s{font-size:10px;color:var(--dim)}
+  .kv{font-size:11px;font-weight:700;text-align:right}
+  .kv span{color:var(--sub);margin-right:6px}
+  .row{display:flex;align-items:center;justify-content:center;gap:14px}
+  .chips{display:flex;gap:4px;justify-content:center;padding-top:4px}
+  .chip{background:#2f333c;font-size:10px;padding:2px 5px;border-radius:2px;min-width:48px;white-space:nowrap}
+  .chip b{display:block;color:var(--gold)} .chip b.y{color:var(--yuk)}
+  .badge{background:#3a4a63;font-size:10px;font-weight:700;padding:1px 7px;border-radius:2px}
+
+  section{padding:56px 0;border-top:1px solid #1f232b}
+  h2{font-size:26px;margin:0 0 24px;letter-spacing:-.01em}
+  .features{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+  .card{background:var(--panel);border:1px solid #262a33;border-radius:12px;padding:22px}
+  .card h3{margin:0 0 8px;font-size:17px}
+  .card p{margin:0;color:var(--sub);font-size:14.5px}
+  .card .tag{display:inline-block;font-size:11px;font-weight:700;color:var(--green);margin-bottom:8px}
+  ol.steps{counter-reset:s;list-style:none;padding:0;margin:0;display:grid;gap:14px}
+  ol.steps li{counter-increment:s;background:var(--panel);border:1px solid #262a33;border-radius:12px;
+              padding:18px 20px 18px 64px;position:relative;color:var(--sub);font-size:15px}
+  ol.steps li::before{content:counter(s);position:absolute;left:20px;top:18px;width:30px;height:30px;
+              border-radius:8px;background:#3a4a63;color:var(--text);font-weight:800;display:grid;place-items:center}
+  ol.steps li b{color:var(--text)}
+  kbd{background:#2b2f38;border:1px solid #3b404b;border-bottom-width:2px;border-radius:5px;padding:1px 7px;
+      font-family:inherit;font-size:13px;color:var(--text)}
+  table{width:100%;border-collapse:collapse;font-size:14.5px}
+  td{padding:10px 12px;border-bottom:1px solid #22262e;color:var(--sub)} td:first-child{width:120px}
+  .rel{background:var(--panel);border:1px solid #262a33;border-radius:12px;padding:18px 22px;margin-bottom:12px}
+  .rel h3{margin:0 0 4px;font-size:16px} .rel time{color:var(--dim);font-size:13px;margin-left:8px;font-weight:400}
+  .rel pre{white-space:pre-wrap;margin:8px 0 0;font-family:inherit;color:var(--sub);font-size:14px}
+  .note{background:#1a1d24;border-left:3px solid var(--gold);padding:14px 18px;border-radius:6px;
+        color:var(--sub);font-size:14px}
+  footer{padding:40px 0 60px;color:var(--dim);font-size:13px;border-top:1px solid #1f232b}
+  @media (max-width:860px){
+    header{grid-template-columns:1fr;padding-top:48px}
+    .features{grid-template-columns:1fr}
+    h1{font-size:34px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <div class="eyebrow">거상 반자사 도우미</div>
+      <h1>사냥 시간, 전투 수, 전리품,<br>누적 수익까지 자동으로.</h1>
+      <p class="lead">게임 옆에 띄워두면 전투 시작·종료와 아이템 획득을 화면에서 읽어서
+        상재·육의전 수익을 나눠 계산해 줍니다. 새 버전이 나오면 프로그램이 알아서 업데이트해요.</p>
+      <a class="dl" id="dl" href="#">⬇ 무료 다운로드 <span id="dlver"></span></a>
+      <div class="meta">Windows 10 / 11 · 설치 없이 exe 하나 · <span id="relinfo">최신 버전 확인 중…</span></div>
+    </div>
+
+    <div class="mock" aria-label="프로그램 화면 예시">
+      <div class="grid">
+        <div>
+          <div class="p">
+            <div class="t">사냥 경과 시간</div>
+            <div class="row"><div class="big">01:30:28</div>
+              <div><div class="kv"><span>전투</span>00:57:58</div><div class="kv"><span>비전투</span>00:32:30</div></div></div>
+            <div class="s">시작 21:04:11 · 종료 진행 중</div>
+          </div>
+          <div class="grid" style="margin-top:5px">
+            <div class="p"><div class="t">완료 전투</div><div class="big">48<span class="u">회</span></div><div class="s">대기</div></div>
+            <div class="p"><div class="t">평균 전투 시간</div><div class="big">72.46<span class="u">초</span></div><div class="s">최근 70.12초</div></div>
+          </div>
+        </div>
+        <div>
+          <div class="p">
+            <div class="t">누적 수익</div>
+            <div class="big" style="color:var(--text)">1.28<span class="u">억</span></div>
+            <div style="font-size:11px;font-weight:700"><span style="color:var(--gold)">상재 8,512만</span>
+              <span style="color:var(--dim)"> · </span><span style="color:var(--yuk)">육의전 4,288만</span></div>
+            <div class="s">시간당 8,486만 · 100전투 2.67억</div>
+          </div>
+          <div class="p" style="margin-top:5px">
+            <div class="row" style="justify-content:space-between"><span class="t">획득 전리품 목록</span><span class="badge">클라 1</span></div>
+            <div class="chips">
+              <div class="chip">힘의근원<b class="y">x24</b></div><div class="chip">결빙석<b class="y">x11</b></div>
+              <div class="chip">해골<b>x7</b></div><div class="chip">혼돈의…<b class="y">x2</b></div>
+              <div class="t" style="align-self:center">+4</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+</div>
+
+<section>
+  <div class="wrap">
+    <h2>무엇을 해주나요</h2>
+    <div class="features">
+      <div class="card"><span class="tag">자동</span><h3>전투 자동 카운트</h3>
+        <p>전투 화면과 필드 화면을 구분해서 전투가 끝날 때마다 완료 전투를 셉니다. 전투·비전투 시간도 따로 나눠요.</p></div>
+      <div class="card"><span class="tag">자동</span><h3>사냥 시작·종료 시각</h3>
+        <p>첫 전투에 사냥이 시작되고, 전투 없이 정해둔 시간이 지나면 마지막 전투 시각으로 사냥이 끝납니다.</p></div>
+      <div class="card"><span class="tag">자동</span><h3>전리품 자동 기록</h3>
+        <p>“○○을(를) 획득” 메시지를 Windows 내장 한국어 OCR로 읽어서 전리품 목록에 바로 더합니다.</p></div>
+      <div class="card"><h3>상재 / 육의전 분리</h3>
+        <p>아이템마다 상재가(×1.3) 또는 육의전 시세로 나눠 계산하고, 누적 수익도 둘로 나눠 보여줘요.</p></div>
+      <div class="card"><h3>2클라 반자사</h3>
+        <p>클라마다 따로 기록합니다. 배지를 누르거나 <kbd>F7</kbd>로 전환해요.</p></div>
+      <div class="card"><h3>자동 업데이트</h3>
+        <p>실행할 때 새 버전을 확인하고, 버튼 한 번이면 내려받아 교체한 뒤 다시 켜집니다. 기록은 그대로 남아요.</p></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>처음 사용하기</h2>
+    <ol class="steps">
+      <li><b>다운로드한 GeosangHunt.exe를 원하는 폴더에 두고 실행</b><br>
+        “Windows의 PC 보호” 창이 뜨면 <b>추가 정보 → 실행</b>을 누르세요. (서명되지 않은 개인 제작 프로그램이라 뜨는 경고예요)
+        설정·시세표·기록 파일은 exe와 같은 폴더에 만들어집니다.</li>
+      <li><b>전투 감지 설정</b> — 하단 <b>전투감지</b> 옆 ⚙ →
+        ① 전투 때만 바뀌는 화면 부분 드래그 ② 전투 중에 <b>전투 화면 저장</b> ③ 필드에서 <b>필드 화면 저장</b>.
+        “현재 판정”이 전투/필드로 맞게 바뀌면 끝.</li>
+      <li><b>전리품 인식 설정</b> — <b>전리품인식</b> 옆 ⚙ → 아이템 획득 메시지가 뜨는 창을 드래그.
+        “지금 읽히는 글자”에 메시지가 제대로 보이는지 확인하세요. 잘 안 읽히면 <b>색 반전</b>을 켜보세요.</li>
+      <li><b>단가 입력</b> — 처음 보는 아이템은 빨간색으로 표시돼요. 칩을 우클릭 → <b>단가 수정</b>에서
+        가격과 <b style="color:var(--gold)">상재</b>/<b style="color:var(--yuk)">육의전</b>을 정하면 다음부터 자동 계산됩니다.</li>
+    </ol>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>단축키</h2>
+    <table>
+      <tr><td><kbd>F8</kbd></td><td>사냥 시작 / 일시정지</td></tr>
+      <tr><td><kbd>F9</kbd></td><td>전투 시작 / 완료 (자동 감지를 안 쓸 때)</td></tr>
+      <tr><td><kbd>F10</kbd></td><td>전리품 직접 추가</td></tr>
+      <tr><td><kbd>F7</kbd></td><td>클라 전환</td></tr>
+    </table>
+    <p class="meta">단축키는 exe 폴더의 settings.json에서 바꿀 수 있어요 (예: <code>"CTRL+F9"</code>).</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>업데이트 내역</h2>
+    <div id="releases"><p class="meta">불러오는 중…</p></div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="note">이 프로그램은 넥슨·거상과 관계없는 개인 제작 비공식 도구입니다. 게임 화면을 캡처해서 읽기만 하고
+      게임 파일이나 메모리, 통신에는 손대지 않습니다. 외부 프로그램 사용에 관한 게임 운영정책은 직접 확인하고 사용해 주세요.</div>
+  </div>
+</section>
+
+<footer><div class="wrap">거상 사냥 측정기 · <a id="gh" href="#">GitHub</a></div></footer>
+
+<script>
+  // owner.github.io/repo/ 주소에서 저장소를 알아냄 (다른 주소로 올릴 때는 아래 값을 직접 지정)
+  const REPO_OVERRIDE = "";
+  function detectRepo(){
+    if (REPO_OVERRIDE) return REPO_OVERRIDE;
+    const h = location.hostname, m = h.match(/^([^.]+)\.github\.io$/);
+    const seg = location.pathname.split("/").filter(Boolean)[0];
+    return m && seg ? `${m[1]}/${seg}` : "";
+  }
+  const REPO = detectRepo();
+  const esc = s => s.replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  if (REPO){
+    document.getElementById("dl").href = `https://github.com/${REPO}/releases/latest/download/GeosangHunt.exe`;
+    document.getElementById("gh").href = `https://github.com/${REPO}`;
+    fetch(`https://api.github.com/repos/${REPO}/releases?per_page=6`).then(r => r.json()).then(list => {
+      if (!Array.isArray(list) || !list.length) throw 0;
+      const latest = list[0], asset = (latest.assets||[]).find(a => a.name.endsWith(".exe"));
+      document.getElementById("dlver").textContent = latest.tag_name;
+      document.getElementById("relinfo").innerHTML =
+        `<b>${esc(latest.tag_name)}</b> · ${new Date(latest.published_at).toLocaleDateString("ko-KR")}` +
+        (asset ? ` · ${(asset.size/1048576).toFixed(1)}MB · 다운로드 ${asset.download_count.toLocaleString()}회` : "");
+      document.getElementById("releases").innerHTML = list.map(r =>
+        `<div class="rel"><h3>${esc(r.tag_name)}<time>${new Date(r.published_at).toLocaleDateString("ko-KR")}</time></h3>` +
+        `<pre>${esc((r.body||"변경 내용 없음").replace(/\r/g,"").slice(0,1200))}</pre></div>`).join("");
+    }).catch(() => {
+      document.getElementById("relinfo").textContent = "아직 올라온 버전이 없어요";
+      document.getElementById("releases").innerHTML = '<p class="meta">아직 릴리스가 없어요.</p>';
+    });
+  } else {
+    document.getElementById("relinfo").textContent = "GitHub Pages에 올리면 최신 버전이 표시돼요";
+  }
+</script>
+</body>
+</html>
