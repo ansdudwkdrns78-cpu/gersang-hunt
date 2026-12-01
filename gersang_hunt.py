@@ -676,7 +676,7 @@ class App:
         CW, CH = 300, max(120, min(200, int(300 * ms[0][3] / max(1, ms[0][2]))))
 
         head = tk.Frame(w, bg=BG)
-        head.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        head.grid(row=0, column=0, columnspan=max(1, n), sticky="ew", pady=(0, 8))
         tk.Label(head, text="거상 창 위치", bg=BG, fg=TEXT, font=F(13, True)).pack(side="left")
         lb_cnt = tk.Label(head, text="", bg=CHIP, fg=TEXT, font=F(9), padx=7)
         lb_cnt.pack(side="left", padx=8)
@@ -699,12 +699,12 @@ class App:
         bt_lock = chip("", toggle_lock)
         paint_lock()
         tk.Label(w, text="칸을 누르면 그 자리로 바로 옮겨요.  파란 사각형이 지금 거상 창 위치예요.",
-                 bg=BG, fg=SUB, font=F(9)).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
+                 bg=BG, fg=SUB, font=F(9)).grid(row=1, column=0, columnspan=max(1, n), sticky="w", pady=(0, 8))
 
         cards = []
         for i in range(n):
             card = tk.Frame(w, bg=CARD, highlightthickness=1, highlightbackground=BORDER, padx=10, pady=8)
-            card.grid(row=2 + i // 2, column=i % 2, padx=(0 if i % 2 == 0 else 6, 0), pady=(0, 6), sticky="n")
+            card.grid(row=2, column=i, padx=(0 if i == 0 else 6, 0), pady=(0, 2), sticky="n")   # 클라 카드 가로 한 줄
             top = tk.Frame(card, bg=CARD)
             top.pack(fill="x")
             tk.Label(top, text=str(i + 1), bg="#3a3322", fg=GOLD, font=F(11, True), width=2).pack(side="left")
@@ -819,8 +819,10 @@ class App:
         w.update_idletasks()
         x = self.root.winfo_x()
         y = self.root.winfo_y() + self.root.winfo_height() + 4
-        if y + w.winfo_reqheight() > self.root.winfo_screenheight():
-            y = max(0, self.root.winfo_y() - w.winfo_reqheight() - 30)
+        mx, my, mw, mh = self._work_area(self.root.winfo_x() + 10, self.root.winfo_y() + 10)
+        if y + w.winfo_reqheight() > my + mh:
+            y = self.root.winfo_y() - w.winfo_reqheight() - 30
+        x, y = self._clamp_pos(x, y, w.winfo_reqwidth(), w.winfo_reqheight() + 30, mx + 10, my + 10)
         w.geometry(f"+{x}+{y}")
 
     def set_win_pos(self, i, pos, mon):
