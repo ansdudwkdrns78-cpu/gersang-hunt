@@ -9,7 +9,7 @@ import sys
 import urllib.request
 
 API = "https://api.github.com/repos/{}/releases/latest"
-UA = {"User-Agent": "GeosangHunt-Updater", "Accept": "application/vnd.github+json"}
+UA = {"User-Agent": "GersangHunt-Updater", "Accept": "application/vnd.github+json"}
 
 
 def parse_ver(v):
@@ -100,7 +100,7 @@ def apply_and_restart(new, restart=True):
     """이 프로세스가 끝나길 기다렸다가 exe 교체(restart=True 면 재실행)하는 배치 실행. 호출 후 앱은 바로 종료할 것"""
     exe = sys.executable
     pid = os.getpid()
-    bat = os.path.join(os.path.dirname(exe), "_geosang_update.bat")
+    bat = os.path.join(os.path.dirname(exe), "_gersang_update.bat")
     script = (
         "@echo off\r\n"
         ":wait\r\n"

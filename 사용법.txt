@@ -3,9 +3,9 @@
 
 ■ 설치 (처음 한 번)
 1. python.org 에서 Python 3.10 이상 설치 (설치 화면에서 "Add python.exe to PATH" 체크)
-2. 사이트에서 GeosangHunt.exe 를 받거나, 이 폴더의 build_exe.bat 더블클릭 → dist\GeosangHunt.exe 생성
+2. 사이트에서 GersangHunt.exe 를 받거나, 이 폴더의 build_exe.bat 더블클릭 → dist\GersangHunt.exe 생성
    (exe 없이 바로 써보려면 run_without_build.bat)
-3. GeosangHunt.exe 는 원하는 폴더로 옮겨도 됨. 같은 폴더에 아래 파일이 자동 생성됨
+3. GersangHunt.exe 는 원하는 폴더로 옮겨도 됨. 같은 폴더에 아래 파일이 자동 생성됨
    - prices.csv   : 아이템 단가표 (엑셀로 열어 수정 가능)
    - settings.json: 단축키·투명도·창 위치
    - session.json : 진행 중 기록 (15초마다 자동 저장, 다시 켜면 이어짐)

@@ -40,13 +40,13 @@ jobs:
 
       - name: exe 빌드
         run: >
-          pyinstaller --noconfirm --onefile --noconsole --name GeosangHunt
-          --add-data "prices_seed.csv;." --add-data "seed_version.txt;." --add-data "defaults.json;." --add-data "icon.ico;." --icon icon.ico --collect-all winrt geosang_hunt.py
+          pyinstaller --noconfirm --onefile --noconsole --name GersangHunt
+          --add-data "prices_seed.csv;." --add-data "seed_version.txt;." --add-data "defaults.json;." --add-data "icon.ico;." --icon icon.ico --collect-all winrt gersang_hunt.py
 
       - name: 릴리스 올리기
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.VER }}
           name: v${{ env.VER }}
-          files: dist/GeosangHunt.exe
+          files: dist/GersangHunt.exe
           body_path: release_notes.md

@@ -178,7 +178,7 @@ class App:
         if os.name == "nt":   # 작업표시줄에서 파이썬이 아니라 이 프로그램 아이콘으로 묶이게
             try:
                 import ctypes
-                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Geosang.HuntMeter")
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Gersang.HuntMeter")
             except Exception:
                 pass
         self.root = tk.Tk()

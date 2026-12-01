@@ -146,7 +146,7 @@
   <div class="wrap">
     <h2>처음 사용하기</h2>
     <ol class="steps">
-      <li><b>다운로드한 GeosangHunt.exe를 원하는 폴더에 두고 실행</b><br>
+      <li><b>다운로드한 GersangHunt.exe를 원하는 폴더에 두고 실행</b><br>
         “Windows의 PC 보호” 창이 뜨면 <b>추가 정보 → 실행</b>을 누르세요. (서명되지 않은 개인 제작 프로그램이라 뜨는 경고예요)
         설정·시세표·기록 파일은 exe와 같은 폴더에 만들어집니다.</li>
       <li><b>전투 감지 설정</b> — 하단 <b>전투감지</b> 옆 ⚙ →
@@ -201,7 +201,7 @@
   const REPO = detectRepo();
   const esc = s => s.replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
   if (REPO){
-    document.getElementById("dl").href = `https://github.com/${REPO}/releases/latest/download/GeosangHunt.exe`;
+    document.getElementById("dl").href = `https://github.com/${REPO}/releases/latest/download/GersangHunt.exe`;
     document.getElementById("gh").href = `https://github.com/${REPO}`;
     fetch(`https://api.github.com/repos/${REPO}/releases?per_page=6`).then(r => r.json()).then(list => {
       if (!Array.isArray(list) || !list.length) throw 0;
