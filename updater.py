@@ -110,9 +110,15 @@ def apply_and_restart(new, restart=True):
         "set n=0\r\n"
         ":move\r\n"
         f'move /y "{new}" "{exe}" >nul 2>&1 || (set /a n+=1 & timeout /t 1 /nobreak >nul & if %n% lss 10 goto move)\r\n'
-        + (f'start "" "{exe}"\r\n' if restart else "") +
+        + (f'timeout /t 2 /nobreak >nul\r\nstart "" "{exe}"\r\n' if restart else "") +
         'del "%~f0"\r\n'
     )
     with open(bat, "w", encoding="mbcs") as f:  # 경로에 한글이 있어도 cmd가 읽을 수 있게 ANSI로
         f.write(script)
-    subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000, close_fds=True)  # 창 없이 실행
+    # 중요: 지금 프로그램(PyInstaller 단일 exe)의 환경변수를 그대로 물려주면, 새로 켜지는 exe가
+    # '이미 풀어둔 임시 폴더(_MEIxxxx)'를 다시 쓰려다 그 폴더가 지워져서
+    # "Failed to load Python DLL ... python312.dll" 오류가 남. → PyInstaller 관련 환경변수를 빼고 실행
+    env = {k: v for k, v in os.environ.items()
+           if not (k.startswith("_PYI") or k.startswith("_MEIPASS") or k == "PYINSTALLER_RESET_ENVIRONMENT")}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"   # PyInstaller 6.9+ : 새 프로세스는 처음부터 새로 시작
+    subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000 | 0x00000200, close_fds=True, env=env)  # 창 없이, 새 프로세스 그룹
