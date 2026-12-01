@@ -45,7 +45,7 @@ jobs:
       - name: exe 빌드
         run: >
           pyinstaller --noconfirm --onefile --noconsole --name GersangHunt
-          --add-data "prices_seed.csv;." --add-data "seed_version.txt;." --add-data "defaults.json;." --add-data "icon.ico;." --add-data "fonts;fonts" --icon icon.ico --collect-all winrt gersang_hunt.py
+          --add-data "prices_seed.csv;." --add-data "seed_version.txt;." --add-data "defaults.json;." --add-data "icon.ico;." --icon icon.ico --collect-all winrt gersang_hunt.py
 
       - name: 폴더째 받을 수 있는 압축 만들기
         shell: pwsh
@@ -53,7 +53,6 @@ jobs:
           New-Item -ItemType Directory -Force -Path pkg/GersangHunt | Out-Null
           Copy-Item dist/GersangHunt.exe pkg/GersangHunt/
           Copy-Item "사용법.txt" pkg/GersangHunt/README.txt
-          Copy-Item fonts/NEXON_FONT_LICENSE.txt pkg/GersangHunt/
           Compress-Archive -Path pkg/GersangHunt -DestinationPath dist/GersangHunt.zip -Force
 
       - name: 릴리스 올리기

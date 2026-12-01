@@ -147,30 +147,13 @@ def _shade(hx, amt):
     f = lambda c: min(255, int(c + (255 - c) * amt))
     return "#%02x%02x%02x" % (f(r), f(g), f(b))
 BADGE = "#3a4a63"
-FONT = "Malgun Gothic"        # 메이플스토리 서체를 못 불러오면 맑은 고딕
-
-
-def load_fonts():
-    """exe에 들어 있는 메이플스토리 서체(Bold·Light)를 이 프로그램에서만 쓰도록 등록 (PC에 설치하지 않음).
-    두 파일 모두 글꼴 이름이 'Maplestory' 라서 굵게 = Bold, 보통 = Light 로 나옴"""
-    global FONT
-    d = os.path.join(getattr(sys, "_MEIPASS", BASE), "fonts")
-    if os.name != "nt" or not os.path.isdir(d):
-        return
-    try:
-        import ctypes
-        add = ctypes.windll.gdi32.AddFontResourceExW
-        add.argtypes = [ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_void_p]
-        n = sum(add(os.path.join(d, f), 0x10, None) for f in os.listdir(d) if f.lower().endswith(".ttf"))  # FR_PRIVATE
-        if n:
-            FONT = "Maplestory"
-    except Exception:
-        pass
+FONT = "Malgun Gothic"            # 큰 제목: 맑은 고딕 Bold (Windows 기본 글꼴, 따로 넣지 않음)
+FONT_LIGHT = "Malgun Gothic Semilight"   # 나머지 글씨: 맑은 고딕 Semilight (Windows 8.1 이상 기본 포함)
 
 
 def F(size, bold=False):
-    """bold=True → Maplestory Bold (큰 제목), 아니면 Maplestory Light (나머지 글씨)"""
-    return (FONT, size, "bold") if bold else (FONT, size)
+    """bold=True → 맑은 고딕 Bold (큰 제목), 아니면 맑은 고딕 Semilight (나머지 글씨)"""
+    return (FONT, size, "bold") if bold else (FONT_LIGHT, size)
 
 
 # ---------------------------------------------------------------- 전역 단축키 (Windows)
@@ -274,11 +257,13 @@ class App:
                 self.settings["opacity"] = 1.0
             self.settings["opacity_migrated"] = True
         self.root = tk.Tk()
-        global FONT
-        if FONT != "Malgun Gothic":
+        global FONT_LIGHT
+        try:
             from tkinter import font as tkfont
-            if FONT not in tkfont.families(self.root):   # 서체 등록이 안 됐으면 맑은 고딕으로
-                FONT = "Malgun Gothic"
+            if FONT_LIGHT not in tkfont.families(self.root):   # Semilight 가 없는 PC는 맑은 고딕 보통으로
+                FONT_LIGHT = FONT
+        except Exception:
+            FONT_LIGHT = FONT
         self.root.title(f"{APP_NAME} v{VERSION}")
         ico = os.path.join(getattr(sys, "_MEIPASS", BASE), "icon.ico")
         if os.path.exists(ico):
@@ -2237,7 +2222,6 @@ def ensure_files():
 
 if __name__ == "__main__":
     set_dpi_aware()
-    load_fonts()
     migrate_old_files()
     ensure_files()
     App().run()

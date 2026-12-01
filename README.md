@@ -49,5 +49,3 @@
 | defaults.json | 처음 실행 시 쓰는 기본 영역 (창 크기별) |
 | seed_version.txt | 시세표 기준일. 올리면 사용자 시세표가 자동 갱신됨 |
 
-## 글꼴
-화면 글꼴로 넥슨 **메이플스토리 서체**(Bold/Light)를 수정 없이 포함해 사용합니다. 저작권은 넥슨코리아에 있으며, 저작권 안내는 `fonts/NEXON_FONT_LICENSE.txt` 에 있습니다.
