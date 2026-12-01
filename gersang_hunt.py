@@ -4,7 +4,7 @@
  - 사냥 경과 시간 (전투 / 비전투)
  - 완료 전투 · 평균 전투 시간
  - 누적 수익 · 획득 전리품 목록
-단축키: F10 클라 1, F11 클라 2, F12 클라 3
+단축키: F10·F11·F12 = 1·2·3번째 거상 클라이언트로 전환
 """
 import os
 import queue
@@ -20,7 +20,7 @@ from collections import deque
 import updater
 from ocr import LineTracker, LootParser, WinOcr
 from version import REPO, VERSION
-from detect import (window_alive, foreground_window, window_exe, window_pid, GRID, POSITIONS, monitors, place_window, window_frame, window_title, Detector, WindowRegistry, capture_thumb, client_rect, grab, root_window_at, set_dpi_aware,
+from detect import (focus_window, window_alive, foreground_window, window_exe, window_pid, GRID, POSITIONS, monitors, place_window, window_frame, window_title, Detector, WindowRegistry, capture_thumb, client_rect, grab, root_window_at, set_dpi_aware,
                     to_relative, virtual_screen, window_pid)
 from core import (DailyLedger, PriceDB, Session, append_log, fmt_hms, fmt_money, fmt_money_short,
                   load_json, save_json)
@@ -991,7 +991,7 @@ class App:
         hk = self.settings["hotkeys"]
         messagebox.showinfo(APP_NAME, (
             "· 전리품 추가: '전리품 획득 목록' 창의 ＋ 추가\n"
-            f"{hk.get('client1', 'F10')} 클라 1  ·  {hk.get('client2', 'F11')} 클라 2  ·  {hk.get('client3', 'F12')} 클라 3 보기\n\n"
+            f"{hk.get('client1', 'F10')} / {hk.get('client2', 'F11')} / {hk.get('client3', 'F12')}  1·2·3번째 거상 클라이언트로 전환\n\n"
             "· 자동감지 ON: 전투 화면이 보이면 전투 시작, 필드로 돌아오면 완료 전투 +1\n"
             "  첫 전투 때 사냥이 자동 시작되고, 전투 없이 1분이 지나면\n"
             "  마지막 전투가 끝난 시각으로 사냥이 자동 일시정지돼요 (⚙ 감지설정에서 시간 변경)\n"
@@ -1015,12 +1015,20 @@ class App:
         self.s.toggle_battle()
 
     def select_client(self, i):
+        """F10/F11/F12: 1·2·3번째 거상 클라이언트 창을 맨 앞으로 가져와 조작할 수 있게 (측정기도 그 클라로)"""
         if i >= len(self.sessions):
             self.notice(f"클라 {i + 1} 없음 (⚙ 설정 → 클라 수)", ms=2500)
             return
+        h = self.wins.resolve(i) or self._alive_h.get(i) or (self.wins.info(i) or {}).get("hwnd")
+        if not (h and window_alive(h)):
+            self.notice(f"{i + 1}번째 거상 클라이언트가 실행 중이 아니에요", ms=2500)
+            return
+        try:
+            focus_window(h)
+        except Exception as ex:
+            print("focus error:", ex)
         self.cur = i
         self._chip_sig = None
-        self.notice(f"{self.s.name} 보기" + (" (파티 묶음 켜짐: 전리품·수익은 합계)" if self.party_on() else ""), ms=2500)
         if self.loot_win and self.loot_win.winfo_exists():
             self.refresh_loot_list()
 

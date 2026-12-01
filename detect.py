@@ -509,3 +509,35 @@ def window_alive(hwnd):
     if not g or not hwnd:
         return False
     return bool(g[2].IsWindow(hwnd))
+
+
+def focus_window(hwnd):
+    """창을 맨 앞으로 가져와 활성화 (최소화돼 있으면 복원). 성공하면 True"""
+    g = _init_w32()
+    if not g or not hwnd or not window_alive(hwnd):
+        return False
+    ctypes, wt, u, k = g
+    H = wt.HWND
+    u.ShowWindow.argtypes = [H, ctypes.c_int]
+    u.SetForegroundWindow.argtypes = [H]
+    u.BringWindowToTop.argtypes = [H]
+    u.GetForegroundWindow.restype = H
+    u.GetWindowThreadProcessId.restype = wt.DWORD
+    if u.IsIconic(hwnd):
+        u.ShowWindow(hwnd, 9)                                  # SW_RESTORE
+    fg = u.GetForegroundWindow()
+    cur_t = k.GetCurrentThreadId()
+    fg_t = u.GetWindowThreadProcessId(fg, None) if fg else 0
+    attached = bool(fg_t and fg_t != cur_t and u.AttachThreadInput(cur_t, fg_t, True))
+    try:
+        u.BringWindowToTop(hwnd)
+        u.SetForegroundWindow(hwnd)
+        if _hv(u.GetForegroundWindow()) != _hv(hwnd):          # 막혔을 때만 Alt 살짝 눌러 포커스 제한 우회
+            u.keybd_event(0x12, 0, 0, 0)
+            u.keybd_event(0x12, 0, 2, 0)
+            u.SetForegroundWindow(hwnd)
+        ok = _hv(u.GetForegroundWindow()) == _hv(hwnd)
+    finally:
+        if attached:
+            u.AttachThreadInput(cur_t, fg_t, False)
+    return ok
