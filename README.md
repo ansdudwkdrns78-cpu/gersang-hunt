@@ -5,6 +5,17 @@
 - 다운로드 사이트: `https://<GitHub아이디>.github.io/<저장소이름>/` (docs/index.html)
 - 최신 exe: Releases → `GeosangHunt.exe`
 
+## 업데이트 종류
+사용자는 아무것도 안 해도 됨. 프로그램이 켤 때 + 3시간마다 저장소를 확인해서 알아서 반영함.
+
+### 1) 시세표만 갱신 (exe 빌드 없음, 가장 자주)
+1. `prices_seed.csv` 새로 만들기
+2. `seed_version.txt` 날짜 올리기 (예: 2026-12-09) — 기존 값보다 커야 반영됨
+3. main 브랜치에 커밋·푸시 → 끝. 사용자 프로그램이 raw 파일을 받아 합침 (직접 고친 단가는 유지)
+
+### 2) 프로그램 갱신 (아래 '새 버전 배포하는 법')
+새 exe를 백그라운드로 받아 두고, 사냥 중이 아니면 바로 재시작·적용 / 사냥 중이면 종료할 때 교체.
+
 ## 새 버전 배포하는 법
 1. 코드 수정 후 `release_notes.md`에 이번 변경 내용 작성
 2. 커밋·푸시 후 태그 올리기
@@ -29,4 +40,5 @@
 | ocr.py | 전리품 메시지 OCR (Windows 내장 OCR) |
 | updater.py | GitHub Releases 자동 업데이트 |
 | version.py | 버전 (릴리스 빌드 때 자동으로 덮어씀) |
-| prices_seed.csv | 처음 실행 시 만들어지는 시세표 원본 |
+| prices_seed.csv | 시세표 원본 (exe에 포함 + 저장소에서 자동으로 받아감) |
+| seed_version.txt | 시세표 기준일. 올리면 사용자 시세표가 자동 갱신됨 |

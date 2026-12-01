@@ -67,8 +67,27 @@ def download(info, progress=None):
     return new
 
 
-def apply_and_restart(new):
-    """이 프로세스가 끝나길 기다렸다가 exe 교체 후 재실행하는 배치 실행. 호출 후 앱은 바로 종료할 것"""
+RAW = "https://raw.githubusercontent.com/{}/main/{}"
+
+
+def fetch_text(url, timeout=10):
+    req = urllib.request.Request(url, headers={"User-Agent": UA["User-Agent"], "Cache-Control": "no-cache"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8-sig")
+
+
+def check_seed(repo, current):
+    """저장소의 시세표가 더 새로우면 (기준일, csv 내용), 아니면 None"""
+    if not repo:
+        return None
+    ver = fetch_text(RAW.format(repo, "seed_version.txt")).strip()
+    if not ver or ver <= (current or ""):
+        return None
+    return ver, fetch_text(RAW.format(repo, "prices_seed.csv"), timeout=20)
+
+
+def apply_and_restart(new, restart=True):
+    """이 프로세스가 끝나길 기다렸다가 exe 교체(restart=True 면 재실행)하는 배치 실행. 호출 후 앱은 바로 종료할 것"""
     exe = sys.executable
     pid = os.getpid()
     bat = os.path.join(os.path.dirname(exe), "_geosang_update.bat")
@@ -79,7 +98,7 @@ def apply_and_restart(new):
         "set n=0\r\n"
         ":move\r\n"
         f'move /y "{new}" "{exe}" >nul 2>&1 || (set /a n+=1 & timeout /t 1 /nobreak >nul & if %n% lss 10 goto move)\r\n'
-        f'start "" "{exe}"\r\n'
+        + (f'start "" "{exe}"\r\n' if restart else "") +
         'del "%~f0"\r\n'
     )
     with open(bat, "w", encoding="mbcs") as f:  # 경로에 한글이 있어도 cmd가 읽을 수 있게 ANSI로

@@ -25,7 +25,20 @@ from core import (PriceDB, Session, append_log, fmt_hms, fmt_money, fmt_money_sh
                   load_json, save_json)
 
 APP_NAME = "거상 사냥 측정기"
-SEED_VERSION = "2026-12-02"   # prices_seed.csv 를 새로 만들 때마다 바꿀 것 (기존 사용자 시세표에 자동 반영)
+
+def _read_seed_version():
+    """시세표 기준일 = seed_version.txt (prices_seed.csv 를 새로 만들 때 같이 바꿈)"""
+    for d in (getattr(sys, "_MEIPASS", ""), os.path.dirname(os.path.abspath(__file__))):
+        try:
+            with open(os.path.join(d, "seed_version.txt"), encoding="utf-8") as f:
+                return f.read().strip()
+        except OSError:
+            pass
+    return "2026-12-02"
+
+
+SEED_VERSION = _read_seed_version()
+UPDATE_INTERVAL_MS = 3 * 60 * 60 * 1000   # 실행 중에도 3시간마다 새 버전·새 시세 확인
 YUK = "#7fb3ff"   # 육의전 표시색
 
 if getattr(sys, "frozen", False):
@@ -60,6 +73,7 @@ DEFAULT_SETTINGS = {
         "clients": {},         # "0": {"rect":[x,y,w,h], "invert": false}
     },
     "check_update": True,
+    "auto_update": True,     # 새 버전을 알아서 받아 적용 (사냥 중이면 프로그램 끌 때 적용)
 }
 
 # ---------------------------------------------------------------- 색/글꼴
@@ -181,9 +195,9 @@ class App:
         self.ocr_lines = {}
         self.loot_log = deque(maxlen=50)   # (시각, 클라idx, 이름, 수량, 원문)
         self.update_info = None
+        self.pending_update = None     # 내려받아 둔 새 exe 경로 (종료 시 적용)
         threading.Thread(target=self.loot_worker, daemon=True).start()
-        if self.settings.get("check_update", True):
-            threading.Thread(target=self.update_worker, daemon=True).start()
+        self.root.after(3000, self.schedule_update_check)
         self.tick()
         self.root.after(1000, self.detect_loop)
         self.root.after(15000, self.autosave)
@@ -321,6 +335,8 @@ class App:
         self._btn(bar2, "⚙", self.open_detect_settings)
         self.bt_ocr = self._btn(bar2, "◉ 전리품인식", self.toggle_ocr)
         self._btn(bar2, "⚙ ", self.open_ocr_settings)
+        self.lb_notice = tk.Label(bar2, text="", bg=BG, fg=GOLD, font=F(8))
+        self.lb_notice.pack(side="left", padx=(4, 0))
         self.bt_update = self._btn(bar2, "", self.start_update, side="right", fg=BG)
         self.bt_update.config(bg=GOLD)
         self.bt_update.bind("<Leave>", lambda e: self.bt_update.config(bg=GOLD))
@@ -374,12 +390,17 @@ class App:
         m.add_separator()
         m.add_command(label="시세표 열기 (prices.csv)", command=lambda: self._open(P_PRICES))
         m.add_command(label="시세표 다시 읽기", command=self.reload_prices)
-        m.add_command(label=f"시세 기준일 {SEED_VERSION} (아이템 {len(self.db.items):,}개)", state="disabled")
+        m.add_command(label=f"시세 기준일 {self.settings.get('seed_version', SEED_VERSION)} (아이템 {len(self.db.items):,}개)",
+                      state="disabled")
         m.add_command(label="사냥 기록 열기 (hunt_log.csv)", command=lambda: self._open(P_LOG))
         m.add_command(label="전투 감지 설정", command=self.open_detect_settings)
         m.add_command(label="전리품 인식 설정", command=self.open_ocr_settings)
         m.add_command(label="단축키 안내", command=self.show_help)
         m.add_separator()
+        self.var_auto_up = tk.BooleanVar(value=bool(self.settings.get("auto_update", True)))
+        m.add_checkbutton(label="자동 업데이트 (프로그램·시세표)", variable=self.var_auto_up,
+                          command=lambda: (self.settings.__setitem__("auto_update", self.var_auto_up.get()),
+                                           self.save_settings()))
         m.add_command(label=f"업데이트 확인 (현재 v{VERSION})", command=self.check_update_now)
         m.add_separator()
         m.add_command(label="종료", command=self.quit)
@@ -919,14 +940,77 @@ class App:
                                                f"{name} x{qty}   ← {line[:28]}")
 
     # ------------------------------------------------------------ 자동 업데이트
+    def notice(self, text, ms=12000):
+        self.lb_notice.config(text=text)
+        if ms:
+            self.root.after(ms, lambda: self.lb_notice.cget("text") == text and self.lb_notice.config(text=""))
+
+    def schedule_update_check(self):
+        if self.settings.get("check_update", True) and REPO:
+            threading.Thread(target=self.update_worker, daemon=True).start()
+        self.root.after(UPDATE_INTERVAL_MS, self.schedule_update_check)
+
     def update_worker(self):
+        """백그라운드: ① 새 시세표 받기 ② 새 프로그램 받기 (자동 업데이트 켜져 있으면 버튼 없이 진행)"""
+        auto = self.settings.get("auto_update", True)
+        # ① 시세표: exe를 바꾸지 않고 저장소의 prices_seed.csv 만 받아서 합침
+        try:
+            seed = updater.check_seed(REPO, self.settings.get("seed_version", SEED_VERSION)) if auto else None
+        except Exception:
+            seed = None
+        if seed:
+            self.root.after(0, lambda: self._apply_seed(*seed))
+        # ② 프로그램
+        if self.pending_update:
+            return
         try:
             info = updater.check(REPO, VERSION)
         except Exception:
             return
-        if info:
-            self.update_info = info
+        if not info:
+            return
+        self.update_info = info
+        if not (auto and updater.can_self_update()):
             self.root.after(0, self._show_update)
+            return
+        try:
+            new = updater.download(info)
+        except Exception:
+            self.root.after(0, self._show_update)   # 자동으로 못 받으면 버튼으로
+            return
+        self.root.after(0, lambda: self._auto_ready(new))
+
+    def _apply_seed(self, ver, text):
+        import tempfile
+        try:
+            fd, tmp = tempfile.mkstemp(suffix=".csv")
+            with os.fdopen(fd, "w", encoding="utf-8-sig") as f:
+                f.write(text)
+            seed = PriceDB(tmp)
+            os.remove(tmp)
+            if len(seed.items) < 100:          # 받다가 잘린 파일이면 무시
+                return
+            added, updated = self.db.merge_seed(seed)
+        except Exception:
+            return
+        self.settings["seed_version"] = ver
+        self.save_settings()
+        self._chip_sig = None
+        self._build_menu()
+        self.notice(f"시세표 자동 갱신 ({ver}) · 새 아이템 {added} · 가격 변경 {updated}")
+
+    def _auto_ready(self, new):
+        """새 버전을 받아 둠. 사냥 중이 아니면 바로 재시작해서 적용, 사냥 중이면 끌 때 적용"""
+        self.pending_update = new
+        v = self.update_info["version"]
+        hunting = any(s.running for s in self.sessions)
+        if not hunting:
+            self.notice(f"v{v} 업데이트 적용 중… 잠시 후 다시 켜져요", ms=0)
+            self.root.after(2500, lambda: self._finish_update(new))
+        else:
+            self.bt_update.config(text=f"⬆ v{v} 지금 재시작")
+            self.bt_update.pack(side="right", padx=(0, 3))
+            self.notice(f"v{v} 준비됨 · 프로그램을 끌 때 자동 적용", ms=0)
 
     def _show_update(self):
         v = self.update_info["version"]
@@ -939,18 +1023,25 @@ class App:
                                 parent=self.root)
             return
         try:
+            seed = updater.check_seed(REPO, self.settings.get("seed_version", SEED_VERSION))
+            if seed:
+                self._apply_seed(*seed)
             info = updater.check(REPO, VERSION)
         except Exception as ex:
             messagebox.showerror(APP_NAME, f"업데이트 확인 실패: {ex}", parent=self.root)
             return
         if not info:
-            messagebox.showinfo(APP_NAME, f"최신 버전이에요 (v{VERSION})", parent=self.root)
+            messagebox.showinfo(APP_NAME, f"최신 버전이에요 (v{VERSION})\n시세 기준일 "
+                                          f"{self.settings.get('seed_version', SEED_VERSION)}", parent=self.root)
             return
         self.update_info = info
         self._show_update()
         self.start_update()
 
     def start_update(self):
+        if self.pending_update:              # 이미 받아 둔 게 있으면 바로 재시작
+            self._finish_update(self.pending_update)
+            return
         info = self.update_info
         if not info:
             return
@@ -1305,6 +1396,11 @@ class App:
     def quit(self):
         self.autosave(reschedule=False)
         self.save_settings()
+        if self.pending_update and os.path.exists(self.pending_update):
+            try:
+                updater.apply_and_restart(self.pending_update, restart=False)   # 끄는 김에 교체만
+            except Exception:
+                pass
         self.root.destroy()
 
     def run(self):
@@ -1316,7 +1412,7 @@ def ensure_files():
         save_json(P_SETTINGS, DEFAULT_SETTINGS)
     seed_path = os.path.join(getattr(sys, "_MEIPASS", BASE), "prices_seed.csv")
     st = load_json(P_SETTINGS, {})
-    if not os.path.exists(P_PRICES) or st.get("seed_version") != SEED_VERSION:
+    if not os.path.exists(P_PRICES) or (st.get("seed_version") or "") < SEED_VERSION:
         db = PriceDB(P_PRICES)
         if os.path.exists(seed_path) and os.path.abspath(seed_path) != os.path.abspath(P_PRICES):
             db.merge_seed(PriceDB(seed_path))

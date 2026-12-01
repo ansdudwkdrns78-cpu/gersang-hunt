@@ -41,7 +41,7 @@ jobs:
       - name: exe 빌드
         run: >
           pyinstaller --noconfirm --onefile --noconsole --name GeosangHunt
-          --add-data "prices_seed.csv;." --collect-all winrt geosang_hunt.py
+          --add-data "prices_seed.csv;." --add-data "seed_version.txt;." --collect-all winrt geosang_hunt.py
 
       - name: 릴리스 올리기
         uses: softprops/action-gh-release@v2
