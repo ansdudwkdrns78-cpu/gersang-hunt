@@ -304,6 +304,7 @@ class App:
         self._build()
         self._build_menu()
         self.root.after(50, self.show_in_taskbar)
+        self.root.after(300, self.keep_on_screen)           # 저장된 위치가 화면 밖이면 안으로
 
         self.hk_q = queue.Queue()
         self.hk = HotkeyThread(self.settings["hotkeys"], self.hk_q)
@@ -443,6 +444,7 @@ class App:
         self.chips = tk.Frame(p, bg=PANEL, height=40)
         self.chips.pack(fill="both", expand=True, padx=6, pady=(2, 5))
         self.chips.bind("<Configure>", lambda e: self._layout_chips())
+        self.chips.bind("<MouseWheel>", self._chip_wheel)
         self._draggable(self.chips)
         self._chip_widgets = []
         self._chip_sig = None
@@ -564,6 +566,8 @@ class App:
         mw, mh = self.root.minsize()
         w = max(mw, ww + (e.x_root - x0) * dx) if dx else ww
         h = max(mh, wh + (e.y_root - y0) * dy) if dy else wh
+        mx, my, mw, mh = self._work_area(wx + 10, wy + 10)
+        h = min(h, my + mh - wy) if dy else h            # 아래로 늘려도 화면 밖으로 안 나가게
         x = wx + (ww - w) if left else wx
         self.root.geometry(f"{w}x{h}+{x}+{wy}")
         self._resized = True
@@ -580,7 +584,37 @@ class App:
         self._dy = e.y_root - self.root.winfo_y()
 
     def _drag_move(self, e):
-        self.root.geometry(f"+{e.x_root - self._dx}+{e.y_root - self._dy}")
+        x, y = self._clamp_pos(e.x_root - self._dx, e.y_root - self._dy, self.root.winfo_width(),
+                               self.root.winfo_height(), e.x_root, e.y_root)
+        self.root.geometry(f"+{x}+{y}")
+
+    def _work_area(self, px, py):
+        """점(px, py)이 있는 모니터의 작업 영역 (작업표시줄 제외). 못 구하면 화면 전체"""
+        try:
+            ms = monitors()
+        except Exception:
+            ms = []
+        for m in ms:
+            if m[0] <= px < m[0] + m[2] and m[1] <= py < m[1] + m[3]:
+                return m
+        if ms:                                            # 모니터 밖이면 가장 가까운 모니터
+            return min(ms, key=lambda m: (max(m[0] - px, 0, px - m[0] - m[2])) ** 2 +
+                                          (max(m[1] - py, 0, py - m[1] - m[3])) ** 2)
+        return 0, 0, self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+
+    def _clamp_pos(self, x, y, w, h, px=None, py=None):
+        """창이 모니터 위·아래·좌우 밖으로 나가지 않게"""
+        mx, my, mw, mh = self._work_area(x + w // 2 if px is None else px, y + 10 if py is None else py)
+        x = min(max(x, mx), mx + max(0, mw - w))
+        y = min(max(y, my), my + max(0, mh - h))
+        return int(x), int(y)
+
+    def keep_on_screen(self):
+        r = self.root
+        r.update_idletasks()
+        x, y = self._clamp_pos(r.winfo_x(), r.winfo_y(), r.winfo_width(), r.winfo_height())
+        if (x, y) != (r.winfo_x(), r.winfo_y()):
+            r.geometry(f"+{x}+{y}")
 
     # ------------------------------------------------------------ 메뉴
     def _build_menu(self):
@@ -2096,24 +2130,69 @@ class App:
             cw = max(c.winfo_reqwidth() for c in chips)
             ch = max(c.winfo_reqheight() for c in chips)
             per_row = max(1, (width + gap) // (cw + gap))
-            for i, c in enumerate(chips):
-                r, k = divmod(i, per_row)
-                c.place(x=k * (cw + gap), y=r * (ch + gap), width=cw, height=ch)
             rows = (len(chips) + per_row - 1) // per_row
             need = rows * ch + (rows - 1) * gap
+            view = max(ch, self.chips.winfo_height())
+            prev = getattr(self, "_chip_count", 0)
+            self._chip_count = len(chips)
+            self._chip_step = ch + gap
+            self._chip_max = max(0, need - view)
+            off = getattr(self, "_chip_off", 0)
+            if len(chips) > prev and prev:                # 새 전리품이 생기면 맨 아래(새 칩)가 보이게
+                off = self._chip_max
+            off = min(max(0, off), self._chip_max)
+            self._chip_off = off
+            for i, c in enumerate(chips):
+                r, k = divmod(i, per_row)
+                c.place(x=k * (cw + gap), y=r * (ch + gap) - off, width=cw, height=ch)
+                if not getattr(c, "_wheel", False):
+                    self._bind_wheel(c)
+                    c._wheel = True
+            self._chip_more(len(chips), per_row, view, off, need)
+            need = ch                                     # 칸 높이는 한 줄 기준 — 창이 커지지 않고 안에서 스크롤
         else:
             x = y = row_h = 0
             for c in self._chip_widgets:
                 c.place(x=0, y=0)
                 row_h = max(row_h, c.winfo_reqheight())
             need = row_h
+            self._chip_max = self._chip_off = 0
+            if getattr(self, "_lb_more", None) is not None and self._lb_more.winfo_exists():
+                self._lb_more.place_forget()
         if abs(int(self.chips.cget("height")) - need) > 1:
             self.chips.config(height=need)
-            # 크기를 직접 정해둔 창이라도 전리품 줄이 늘면 잘리지 않게 창 높이를 늘림
-            self.root.update_idletasks()
-            req, cur = self.root.winfo_reqheight(), self.root.winfo_height()
-            if req > cur > 1:
-                self.root.geometry(f"{self.root.winfo_width()}x{req}")
+
+    def _bind_wheel(self, w):
+        w.bind("<MouseWheel>", self._chip_wheel, add="+")
+        for c in w.winfo_children():
+            self._bind_wheel(c)
+
+    def _chip_wheel(self, e):
+        if not getattr(self, "_chip_max", 0):
+            return
+        self._chip_off = min(max(0, getattr(self, "_chip_off", 0) - (1 if e.delta > 0 else -1) * self._chip_step),
+                             self._chip_max)
+        self._layout_chips()
+
+    def _chip_more(self, n, per_row, view, off, need):
+        """안 보이는 전리품이 있으면 오른쪽 아래에 '▼ 더 보기' 표시 (마우스 휠로 스크롤)"""
+        lb = getattr(self, "_lb_more", None)
+        if lb is None or not lb.winfo_exists():
+            lb = self._lb_more = tk.Label(self.chips, bg=CHIP, fg=GOLD, font=F(8, True), padx=5)
+            lb.bind("<MouseWheel>", self._chip_wheel)
+            lb.bind("<Button-1>", lambda e: (setattr(self, "_chip_off", getattr(self, "_chip_max", 0)
+                                                     if getattr(self, "_chip_off", 0) < getattr(self, "_chip_max", 0)
+                                                     else 0), self._layout_chips()))
+        if need <= view:
+            lb.place_forget()
+            return
+        step = max(1, self._chip_step)
+        above = int(off // step) * per_row
+        below = max(0, n - above - int(view // step) * per_row)
+        txt = (f"▼ {below}개 더" if below else "") + ("  " if below and above else "") + (f"▲ {above}개" if above else "")
+        lb.config(text=txt + "  (휠)")
+        lb.place(relx=1.0, rely=1.0, anchor="se")
+        lb.lift()
 
     def open_chip_edit(self, name):
         """전리품 칩 우클릭: 수량·단가·상재/육의전을 직접 고치는 작은 창"""
