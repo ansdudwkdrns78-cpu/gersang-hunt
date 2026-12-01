@@ -51,6 +51,7 @@ P_SETTINGS = os.path.join(BASE, "settings.json")
 P_SESSION = os.path.join(BASE, "session.json")
 P_PRICES = os.path.join(BASE, "prices.csv")
 P_LOG = os.path.join(BASE, "hunt_log.csv")
+P_OCRLOG = os.path.join(BASE, "ocr_log")          # 전리품 인식 기록(디버그) 폴더
 P_DEFAULTS = os.path.join(getattr(sys, "_MEIPASS", BASE), "defaults.json")   # 배포용 기본 영역 (exe에 포함)
 P_DEFAULTS_EXPORT = os.path.join(BASE, "defaults.json") if getattr(sys, "frozen", False) else \
     os.path.join(BASE, "defaults_export.json")
@@ -73,6 +74,7 @@ DEFAULT_SETTINGS = {
         "enabled": True,
         "interval": 1.0,       # 초
         "scale": 3,            # 글자를 3배로 키워서 인식 (작은 게임 글씨는 키울수록 정확)
+        "debug": False,        # 인식 기록 남기기 (ocr_log 폴더에 글자·판정·캡처 그림 저장)
         "battle_only": True,   # 전투 중에만 인식
         "grace_sec": 10,       # 전투가 끝난 뒤에도 이만큼(초)은 계속 인식 (전투 끝날 때 뜨는 획득 메시지용)
         "keywords": ["획득", "얻었", "얻음"],   # 이 말이 들어간 줄만 전리품으로 봄
@@ -950,6 +952,7 @@ class App:
             self.ocr_status += " (Pillow 없음: 확대·반전 안 됨)"
         trackers = {}
         idle = set()
+        last_lines = {}
         parser = LootParser(self.db)
         while True:
             lc = self.settings["loot_ocr"]
@@ -970,7 +973,10 @@ class App:
                         if i not in idle:
                             idle.add(i)
                             self.loot_q.put(("idle", i, None))
+                            self.ocr_debug(i, "── 인식 멈춤 (전투 중 아님)")
                         continue
+                    if i in idle:
+                        self.ocr_debug(i, "── 인식 시작 (전투 시작) · 이 순간 화면은 기준으로만 쓰고 세지 않음")
                     idle.discard(i)
                     rect = self.wins.abs_rect(i, rel)    # 거상 창 위치를 따라감
                     if not rect:
@@ -988,13 +994,75 @@ class App:
                         tr = trackers[key] = LineTracker()
                     new = tr.feed(lines)
                     self.loot_q.put(("lines", i, lines))
+                    dbg = lc.get("debug")
+                    if dbg and lines != last_lines.get(i):
+                        last_lines[i] = lines
+                        self.ocr_debug(i, "읽은 글자: " + (" | ".join(lines) if lines else "(없음)"))
+                    if dbg and new:
+                        shot = self.ocr_debug_shot(eng, i)
+                        self.ocr_debug(i, f"새 줄 {len(new)}개" + (f" · 캡처 {shot}" if shot else ""))
                     for ln in new:
-                        r = parser.parse(ln)
+                        r, why = parser.explain(ln)
+                        if dbg:
+                            self.ocr_debug(i, f"  [{'추가' if r else '무시'}] {ln}  → {why}")
                         if r:
                             self.loot_q.put(("loot", i, r, ln))
             else:
                 trackers.clear()   # 다시 켤 때 화면에 남은 메시지를 중복으로 세지 않게
             time.sleep(interval)
+
+    def ocr_debug(self, i, text):
+        """인식 기록 한 줄 남기기 (기록 켜져 있을 때만)"""
+        if not self.settings["loot_ocr"].get("debug"):
+            return
+        try:
+            os.makedirs(P_OCRLOG, exist_ok=True)
+            name = self.sessions[i].name if i < len(self.sessions) else f"클라 {i + 1}"
+            with open(os.path.join(P_OCRLOG, time.strftime("ocr_%Y%m%d.txt")), "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%H:%M:%S')} [{name}] {text}\n")
+        except OSError:
+            pass
+
+    def ocr_debug_shot(self, eng, i):
+        """새 줄이 생긴 순간의 캡처 원본/OCR용 그림 저장 (최근 300장만 유지). 파일 이름 반환"""
+        try:
+            d = os.path.join(P_OCRLOG, "img")
+            os.makedirs(d, exist_ok=True)
+            stem = time.strftime("%Y%m%d_%H%M%S") + f"_c{i + 1}"
+            eng.save_debug_images(os.path.join(d, stem))
+            files = sorted(f for f in os.listdir(d) if f.endswith(".png"))
+            for f in files[:-600]:
+                os.remove(os.path.join(d, f))
+            return stem
+        except Exception:
+            return ""
+
+    def zip_ocr_log(self):
+        """보내기용 압축: 오늘 기록 + 최근 캡처 40쌍 + 설정 요약"""
+        import zipfile
+        if not os.path.isdir(P_OCRLOG):
+            messagebox.showinfo(APP_NAME, "아직 기록이 없어요. '인식 기록 남기기'를 켜고 사냥을 해 주세요.", parent=self.ocr_win)
+            return
+        out = os.path.join(BASE, time.strftime("인식기록_%Y%m%d_%H%M.zip"))
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            for f in sorted(os.listdir(P_OCRLOG))[-3:]:
+                if f.endswith(".txt"):
+                    z.write(os.path.join(P_OCRLOG, f), f)
+            d = os.path.join(P_OCRLOG, "img")
+            if os.path.isdir(d):
+                for f in sorted(os.listdir(d))[-80:]:
+                    z.write(os.path.join(d, f), "img/" + f)
+            lc = self.settings["loot_ocr"]
+            info = {"version": VERSION, "keywords": lc.get("keywords"), "scale": lc.get("scale"),
+                    "battle_only": lc.get("battle_only"), "grace_sec": lc.get("grace_sec"),
+                    "clients": {str(i): self.ocr_effective(i)[0] for i in range(len(self.sessions))},
+                    "ocr_status": self.ocr_status}
+            z.writestr("설정.json", __import__("json").dumps(info, ensure_ascii=False, indent=2))
+        messagebox.showinfo(APP_NAME, f"보내기용 파일을 만들었어요.\n{out}\n\n이 파일을 Claude에게 보내주세요.", parent=self.ocr_win)
+        try:
+            os.startfile(BASE)
+        except Exception:
+            pass
 
     def _loot_window_open(self, i, lc):
         """전리품 인식을 할 때인지: 전투 중이거나, 전투가 끝난 지 grace_sec 초 이내"""
@@ -1175,6 +1243,20 @@ class App:
         bar = tk.Frame(w, bg=BG)
         bar.grid(row=11, column=0, columnspan=3, sticky="we", pady=(6, 0))
         self._btn(bar, "선택 취소", undo)
+        dbgbar = tk.Frame(w, bg=BG)
+        dbgbar.grid(row=12, column=0, columnspan=3, sticky="we", pady=(8, 0))
+        self.v_dbg = tk.BooleanVar(value=bool(lc.get("debug")))
+
+        def set_dbg():
+            lc["debug"] = self.v_dbg.get()
+            self.save_settings()
+            if lc["debug"]:
+                self.ocr_debug(self.cur, f"===== 기록 시작 (v{VERSION}) =====")
+        tk.Checkbutton(dbgbar, text="인식 기록 남기기 (읽은 글자·판정·캡처 그림 저장)", variable=self.v_dbg,
+                       command=set_dbg, bg=BG, fg=GOLD, selectcolor=PANEL, activebackground=BG,
+                       activeforeground=GOLD, font=F(8, True)).pack(side="left")
+        self._btn(dbgbar, "보내기용 압축", self.zip_ocr_log, side="right")
+        self._btn(dbgbar, "기록 폴더", lambda: (os.makedirs(P_OCRLOG, exist_ok=True), self._open(P_OCRLOG)), side="right")
 
         def revert():
             if messagebox.askyesno(APP_NAME, f"[{self.s.name}] 직접 지정한 메시지 영역을 지우고 기본 영역으로 돌아갈까요?",

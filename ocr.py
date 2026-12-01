@@ -52,6 +52,7 @@ class WinOcr:
             img = ImageOps.invert(img)
         if scale > 1:
             img = img.resize((w * scale, h * scale), Image.LANCZOS)
+        self.last_prep = img                       # 디버그 기록용 (실제로 OCR에 넣은 그림)
         img = img.convert("RGBA")
         return img.tobytes("raw", "BGRA"), img.width, img.height
 
@@ -75,8 +76,19 @@ class WinOcr:
         buf = grab(x, y, w, h)
         if not buf:
             return None
+        self.last_buf = (buf, w, h)                # 디버그 기록용 (캡처 원본)
         data, w2, h2 = self._prep(buf, w, h, scale, invert, color, tol)
         return asyncio.run(self._recognize(data, w2, h2))
+
+    def save_debug_images(self, path_prefix):
+        """마지막 캡처 원본(_raw.png)과 OCR에 넣은 그림(_ocr.png) 저장"""
+        if not self.pil or not getattr(self, "last_buf", None):
+            return
+        from PIL import Image
+        buf, w, h = self.last_buf
+        Image.frombuffer("RGBA", (w, h), buf, "raw", "BGRA", 0, 1).convert("RGB").save(path_prefix + "_raw.png")
+        if getattr(self, "last_prep", None) is not None:
+            self.last_prep.save(path_prefix + "_ocr.png")
 
 
 def color_mask(img, color, tol=60):
@@ -139,20 +151,27 @@ class LootParser:
 
     def parse(self, line):
         """line(공백 제거됨) → (아이템명, 수량, 등록여부) 또는 None"""
+        return self.explain(line)[0]
+
+    def explain(self, line):
+        """(결과, 이유) — 디버그 기록에 '왜 넣었는지/안 넣었는지'를 남기기 위함"""
         if self.keywords and not any(k in line for k in self.keywords):
-            return None
+            return None, "획득 문구 없음"
         m = QTY_RE.search(line)
         qty = int(m.group(1) or m.group(2)) if m else 1
         mp, names = self._names()
         for n in names:                       # 1) 시세표 이름이 그대로 들어 있으면
             if len(n) >= 2 and n in line:
-                return mp[n], qty, True
+                return (mp[n], qty, True), f"이름 그대로 일치 ({mp[n]})"
         mm = NAME_RE.search(line)             # 2) "○○을(를) 획득" 에서 이름 부분만 떼어 비슷한 이름 찾기
         chunk = mm.group(1) if mm else line
         chunk = QTY_RE.sub("", chunk).strip("[]()<>「」'\":")
         close = difflib.get_close_matches(chunk, names, n=1, cutoff=self.cutoff)
         if close:
-            return mp[close[0]], qty, True
+            r = sim(chunk, close[0])
+            return (mp[close[0]], qty, True), f"비슷한 이름 '{chunk}' → {mp[close[0]]} (유사도 {r:.2f})"
+        best = difflib.get_close_matches(chunk, names, n=1, cutoff=0.0)
+        hint = f", 가장 비슷한 이름 {mp[best[0]]} ({sim(chunk, best[0]):.2f})" if best else ""
         if mm and len(chunk) >= 2:            # 3) 시세표에 없는 새 아이템
-            return chunk, qty, False
-        return None
+            return (chunk, qty, False), f"시세표에 없는 이름 '{chunk}'{hint}"
+        return None, f"이름을 못 찾음 '{chunk}'{hint}"
