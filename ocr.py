@@ -41,13 +41,15 @@ class WinOcr:
         except Exception:
             self.pil = False
 
-    def _prep(self, buf, w, h, scale, invert, color=None, tol=60):
+    def _prep(self, buf, w, h, scale, invert, color=None, tol=60, bright=185):
         if not self.pil:
             return buf, w, h
         from PIL import Image, ImageChops, ImageOps
         img = Image.frombuffer("RGBA", (w, h), buf, "raw", "BGRA", 0, 1).convert("RGB")
         if color:
             img = color_mask(img, color, tol)       # 지정한 글자색만 검은 글씨로, 나머지는 흰 바탕
+        elif bright:
+            img = bright_mask(img, bright)          # 밝은(흰) 글씨만 검은 글씨로 — 거상 시스템 메시지용 기본값
         elif invert:
             img = ImageOps.invert(img)
         if scale > 1:
@@ -69,7 +71,7 @@ class WinOcr:
         res = await self.engine.recognize_async(sb)
         return [ln.text for ln in res.lines]
 
-    def read(self, rect, scale=3, invert=False, color=None, tol=60):
+    def read(self, rect, scale=3, invert=False, color=None, tol=60, bright=185):
         if not self.ok:
             return None
         x, y, w, h = rect
@@ -77,7 +79,7 @@ class WinOcr:
         if not buf:
             return None
         self.last_buf = (buf, w, h)                # 디버그 기록용 (캡처 원본)
-        data, w2, h2 = self._prep(buf, w, h, scale, invert, color, tol)
+        data, w2, h2 = self._prep(buf, w, h, scale, invert, color, tol, bright)
         return asyncio.run(self._recognize(data, w2, h2))
 
     def save_debug_images(self, path_prefix):
@@ -91,6 +93,14 @@ class WinOcr:
             self.last_prep.save(path_prefix + "_ocr.png")
 
 
+def bright_mask(img, th=185):
+    """R·G·B 중 가장 어두운 값이 th 이상인(= 흰색에 가까운) 픽셀만 검정, 나머지 흰색"""
+    from PIL import ImageChops
+    r, g, b = img.split()
+    m = ImageChops.darker(r, ImageChops.darker(g, b))
+    return m.point(lambda v: 0 if v >= th else 255).convert("RGB")
+
+
 def color_mask(img, color, tol=60):
     """RGB 이미지에서 color 와 비슷한(채널별 차이 < tol) 픽셀만 검정, 나머지 흰색 (numpy 없이 Pillow만)"""
     from PIL import Image, ImageChops
@@ -102,35 +112,64 @@ def color_mask(img, color, tol=60):
 
 # ---------------------------------------------------------------- 새 줄 골라내기
 class LineTracker:
-    """채팅창은 새 줄이 아래에 붙고 위로 밀려 올라감 → 이전 화면과 겹치는 부분을 빼고 새 줄만 반환"""
+    """채팅창은 새 줄이 아래에 붙고 위로 밀려 올라감.
+    이전 화면과 겹치는 줄을 맞춰서 '같은 줄'을 추적하고, 한 줄이 연속 confirm 번 보였을 때 한 번만 센다.
+    (OCR이 한 번 잘못 읽은 줄이나 깜빡 보인 효과 글씨를 세지 않기 위함)"""
 
-    def __init__(self, threshold=0.75):
-        self.prev = None
+    def __init__(self, threshold=0.75, confirm=2):
         self.th = threshold
+        self.confirm = confirm
+        self.reset()
 
     def reset(self):
         self.prev = None
+        self.counted = []
+        self.seen = []
 
-    def feed(self, lines):
-        cur = [norm(x) for x in lines if norm(x)]
-        prev, self.prev = self.prev, cur
-        if prev is None:          # 첫 화면은 이미 있던 메시지로 간주
-            return []
+    def _carry(self, cur):
+        """cur 각 줄이 prev 의 몇 번째 줄과 같은 줄인지 (없으면 None)"""
+        prev = self.prev
         n = len(prev)
-        for m in range(n + 1):    # m = 위로 밀려난 줄 수 (적은 쪽부터)
-            k = n - m             # 겹치는 줄 수
-            if k == 0:
-                break
+        for m in range(n):                     # m = 위로 밀려난 줄 수 (적은 쪽부터)
+            k = n - m
             if k > len(cur):
                 continue
             if all(sim(prev[m + i], cur[i]) >= self.th for i in range(k)):
-                return cur[k:]
-        # 겹침을 못 찾음 (한꺼번에 많이 밀림 등) → 이전 화면에 없던 줄만
-        return [c for c in cur if not any(sim(c, p) >= self.th for p in prev)]
+                return [m + i if i < k else None for i in range(len(cur))]
+        # 겹침을 못 찾음 → 줄마다 비슷한 줄을 하나씩 짝지음
+        used, out = set(), []
+        for c in cur:
+            j = next((j for j, p in enumerate(prev) if j not in used and sim(c, p) >= self.th), None)
+            if j is not None:
+                used.add(j)
+            out.append(j)
+        return out
+
+    def feed(self, lines):
+        cur = [norm(x) for x in lines if norm(x)]
+        if self.prev is None:                  # 첫 화면은 이미 있던 메시지로 간주 (세지 않음)
+            self.prev, self.counted, self.seen = cur, [True] * len(cur), [self.confirm] * len(cur)
+            return []
+        links = self._carry(cur) if self.prev else [None] * len(cur)
+        counted, seen, out = [], [], []
+        for line, j in zip(cur, links):
+            c = self.counted[j] if j is not None else False
+            n = (self.seen[j] + 1) if j is not None else 1
+            if not c and n >= self.confirm:
+                out.append(line)
+                c = True
+            counted.append(c)
+            seen.append(n)
+        self.prev, self.counted, self.seen = cur, counted, seen
+        return out
 
 
 # ---------------------------------------------------------------- 아이템 찾기
 QTY_RE = re.compile(r"(\d{1,5})개|[xX×](\d{1,5})")
+# 거상 메시지: "[캐릭터]님이 [아이템이름] 1개를 획득하였습니다."  (공백 제거 후)
+BRACKET_ITEM = re.compile(r"\[([^\[\]]{2,40})\](\d{1,5})개")
+BRACKET_ITEM_BROKEN = re.compile(r"([^\[\]]{2,40})\](\d{1,5})개")     # 앞쪽 [ 를 못 읽은 경우
+HANGUL = re.compile(r"[가-힣]")
 NAME_RE = re.compile(r"\[?([^\[\]]{2,30}?)\]?(?:을|를|이|가)?(?:\((?:을|를|이|가)\))?(?:획득|얻)")
 
 
@@ -140,6 +179,29 @@ class LootParser:
         self.keywords = [norm(k) for k in keywords if norm(k)]
         self.cutoff = cutoff
         self._cache_key = None
+
+    def _bracket(self, line, m, broken=False):
+        """[아이템] N개 형식에서 이름을 떼어 시세표와 맞춤"""
+        raw, qty = m.group(1).strip("[]()<>「」'\":·.-_ "), int(m.group(2))
+        mp, names = self._names()
+        no_trade = "거래불가" in raw
+        if raw in mp:
+            return (mp[raw], qty, True), f"[{raw}] 시세표와 일치"
+        base = re.sub(r"\(?거래불가\)?", "", raw)
+        if base and base in mp and not no_trade:
+            return (mp[base], qty, True), f"[{raw}] → {mp[base]}"
+        close = difflib.get_close_matches(raw, names, n=1, cutoff=0.6)
+        if close and not no_trade:
+            return (mp[close[0]], qty, True), f"[{raw}] 비슷한 이름 → {mp[close[0]]} (유사도 {sim(raw, close[0]):.2f})"
+        if broken and len(HANGUL.findall(raw)) < 3:
+            return None, f"이름이 깨져서 판단 보류 '{raw}'"
+        hangul_ratio = len(HANGUL.findall(raw)) / max(1, len(raw))
+        if no_trade:
+            name = base + "(거래불가)"
+            return (name, qty, False, "거래불가"), f"[{raw}] 거래불가 아이템 → 0원으로 기록"
+        if hangul_ratio >= 0.6 and len(raw) >= 2:
+            return (raw, qty, False), f"[{raw}] 시세표에 없는 새 아이템 (단가 입력 필요)"
+        return None, f"[{raw}] 이름이 이상해서 무시 (글자 인식 오류로 보임)"
 
     def _names(self):
         key = len(self.db.items)
@@ -154,8 +216,13 @@ class LootParser:
         return self.explain(line)[0]
 
     def explain(self, line):
-        """(결과, 이유) — 디버그 기록에 '왜 넣었는지/안 넣었는지'를 남기기 위함"""
-        if self.keywords and not any(k in line for k in self.keywords):
+        """(결과, 이유) — 디버그 기록에 '왜 넣었는지/안 넣었는지'를 남기기 위함
+        결과 = (아이템명, 수량, 시세표에 있음 여부[, 새 아이템 구분])"""
+        bm = BRACKET_ITEM.search(line)
+        has_kw = (not self.keywords) or any(k in line for k in self.keywords)
+        if bm or (has_kw and BRACKET_ITEM_BROKEN.search(line)):
+            return self._bracket(line, bm or BRACKET_ITEM_BROKEN.search(line), broken=not bm)
+        if not has_kw:
             return None, "획득 문구 없음"
         m = QTY_RE.search(line)
         qty = int(m.group(1) or m.group(2)) if m else 1

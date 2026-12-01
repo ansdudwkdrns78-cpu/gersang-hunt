@@ -72,7 +72,8 @@ DEFAULT_SETTINGS = {
     },
     "loot_ocr": {
         "enabled": True,
-        "interval": 1.0,       # 초
+        "interval": 0.5,       # 초 (한 줄이 연속 2번 읽혀야 세므로 짧게)
+        "bright": 185,         # 밝은 글씨만 읽기: R·G·B 최소값 기준 (0 = 끔). 글자색을 고르면 그쪽이 우선
         "scale": 3,            # 글자를 3배로 키워서 인식 (작은 게임 글씨는 키울수록 정확)
         "debug": False,        # 인식 기록 남기기 (ocr_log 폴더에 글자·판정·캡처 그림 저장)
         "battle_only": True,   # 전투 중에만 인식
@@ -162,6 +163,8 @@ class App:
         self.settings["loot_ocr"] = {**DEFAULT_SETTINGS["loot_ocr"], **self.settings.get("loot_ocr", {})}
         if self.settings["loot_ocr"].get("scale", 3) < 3:     # 예전 기본값(2배) → 3배
             self.settings["loot_ocr"]["scale"] = 3
+        if self.settings["loot_ocr"].get("interval", 0.5) >= 1.0:   # 예전 기본값(1초) → 0.5초
+            self.settings["loot_ocr"]["interval"] = 0.5
         self.db = PriceDB(P_PRICES)
         self.recent = []
         self.defaults = self._load_defaults()
@@ -957,7 +960,7 @@ class App:
         while True:
             lc = self.settings["loot_ocr"]
             try:
-                interval = max(0.3, float(lc.get("interval", 1.0)))
+                interval = max(0.3, float(lc.get("interval", 0.5)))
             except (TypeError, ValueError):
                 interval = 1.0
             if lc.get("enabled") and eng.ok:
@@ -983,7 +986,8 @@ class App:
                         continue                          # 창이 없거나 최소화
                     try:
                         lines = eng.read(rect, int(lc.get("scale", 3)), bool(cfg.get("invert")),
-                                         cfg.get("text_color"), int(cfg.get("tol", 60)))
+                                         cfg.get("text_color"), int(cfg.get("tol", 60)),
+                                         int(lc.get("bright", 185) or 0))
                     except Exception as ex:
                         self.loot_q.put(("error", i, str(ex)))
                         continue
@@ -1091,9 +1095,11 @@ class App:
                 elif kind == "idle":
                     self.ocr_lines[i] = ["(전투 중이 아니라 쉬는 중 — 전투가 시작되면 읽기 시작해요)"]
                 elif kind == "loot" and i < len(self.sessions):
-                    (name, qty, known), line = msg[2], msg[3]
+                    r, line = msg[2], msg[3]
+                    name, qty, known = r[0], r[1], r[2]
                     if not known and name not in self.db.items:
-                        self.db.set_price(name, 0, "직접입력", user=False)   # 단가 미등록(빨간색)으로 추가
+                        kind = r[3] if len(r) > 3 else "직접입력"     # 거래불가는 0원(회색), 그 외는 단가 미등록(빨간색)
+                        self.db.set_price(name, 0, kind, user=False)
                     self.sessions[i].add_loot(name, qty)
                     self.loot_log.appendleft((time.strftime("%H:%M:%S"), i, name, qty, line))
                     changed = True
@@ -1196,9 +1202,19 @@ class App:
             if v.isdigit() and int(v) != int(self.ocr_effective(self.cur)[0].get("tol", 60)):
                 self._set_ocr_cfg(tol=int(v))       # 값이 실제로 바뀔 때만 저장
         self.v_tol.trace_add("write", on_tol)
+        opt3b = tk.Frame(w, bg=BG)
+        opt3b.grid(row=8, column=0, columnspan=3, sticky="w", pady=(2, 0))
+        self.v_bright = tk.BooleanVar(value=bool(lc.get("bright", 185)))
+
+        def set_bright():
+            lc["bright"] = 185 if self.v_bright.get() else 0
+            self.save_settings()
+        tk.Checkbutton(opt3b, text="밝은(흰) 글씨만 읽기 — 거상 획득 메시지용 기본값 (글자색을 고르면 그쪽 우선)",
+                       variable=self.v_bright, command=set_bright, bg=BG, fg=TEXT, selectcolor=PANEL,
+                       activebackground=BG, activeforeground=TEXT, font=F(8)).pack(side="left")
         # ── 전투 중에만
         opt4 = tk.Frame(w, bg=BG)
-        opt4.grid(row=8, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        opt4.grid(row=9, column=0, columnspan=3, sticky="w", pady=(4, 0))
         self.v_bonly = tk.BooleanVar(value=bool(lc.get("battle_only", True)))
 
         def set_bonly():
@@ -1218,13 +1234,13 @@ class App:
         v_grace.trace_add("write", set_grace)
 
         box = tk.Frame(w, bg=PANEL, padx=8, pady=6)
-        box.grid(row=9, column=0, columnspan=3, sticky="we", pady=(8, 4))
+        box.grid(row=10, column=0, columnspan=3, sticky="we", pady=(8, 4))
         tk.Label(box, text="지금 읽히는 글자 (OCR 결과)", bg=PANEL, fg=SUB, font=F(8)).pack(anchor="w")
         self.tx_ocr = tk.Text(box, width=58, height=6, bg=PANEL, fg=TEXT, font=F(8), relief="flat",
                               highlightthickness=0)
         self.tx_ocr.pack(fill="x")
         box2 = tk.Frame(w, bg=PANEL, padx=8, pady=6)
-        box2.grid(row=10, column=0, columnspan=3, sticky="we", pady=(0, 4))
+        box2.grid(row=11, column=0, columnspan=3, sticky="we", pady=(0, 4))
         tk.Label(box2, text="자동으로 추가된 전리품 (잘못 들어갔으면 골라서 취소)", bg=PANEL, fg=SUB, font=F(8)).pack(anchor="w")
         self.lst_ocr_log = tk.Listbox(box2, height=6, bg=PANEL, fg=TEXT, font=F(8), relief="flat",
                                       highlightthickness=0, selectbackground=BADGE, activestyle="none")
@@ -1241,10 +1257,10 @@ class App:
             self.refresh_ocr_window(log=True)
 
         bar = tk.Frame(w, bg=BG)
-        bar.grid(row=11, column=0, columnspan=3, sticky="we", pady=(6, 0))
+        bar.grid(row=12, column=0, columnspan=3, sticky="we", pady=(6, 0))
         self._btn(bar, "선택 취소", undo)
         dbgbar = tk.Frame(w, bg=BG)
-        dbgbar.grid(row=12, column=0, columnspan=3, sticky="we", pady=(8, 0))
+        dbgbar.grid(row=13, column=0, columnspan=3, sticky="we", pady=(8, 0))
         self.v_dbg = tk.BooleanVar(value=bool(lc.get("debug")))
 
         def set_dbg():
