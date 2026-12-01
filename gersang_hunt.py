@@ -484,12 +484,12 @@ class App:
         self._btn(bar, "▤ 전리품 획득 목록", self.open_loot_list)
         self._btn(bar, "⊞ 창 위치 고정", self.open_pos_window)
         self._btn(bar, "▦ 달력", self.open_calendar)
-        # 오른쪽부터: ✕ · 업데이트 · 저장·초기화 · 설정
+        # 오른쪽부터: ✕ · 설정 · 업데이트 · 저장·초기화
         self._btn(bar, "✕", self.quit, side="right", fg=SUB)
+        self._btn(bar, "⚙ 설정", self.open_menu, side="right")
         self.bt_check = self._btn(bar, "⟳ 업데이트", self.check_update_now, side="right", fg=GOLD)
         self.bt_update = self._btn(bar, "", self.start_update, side="right", fg=BG)
         self._btn(bar, "↺ 저장·초기화", self.reset_session, side="right")
-        self._btn(bar, "⚙ 설정", self.open_menu, side="right")
         self.bt_update.config(bg=GOLD)
         self.bt_update.bind("<Leave>", lambda e: self.bt_update.config(bg=GOLD))
         self.bt_update.pack_forget()
