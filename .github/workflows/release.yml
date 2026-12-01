@@ -53,6 +53,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path pkg/GersangHunt | Out-Null
           Copy-Item dist/GersangHunt.exe pkg/GersangHunt/
           Copy-Item "사용법.txt" pkg/GersangHunt/README.txt
+          Copy-Item fonts/NEXON_FONT_LICENSE.txt pkg/GersangHunt/
           Compress-Archive -Path pkg/GersangHunt -DestinationPath dist/GersangHunt.zip -Force
 
       - name: 릴리스 올리기
