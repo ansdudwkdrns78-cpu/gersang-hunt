@@ -20,7 +20,7 @@ from collections import deque
 import updater
 from ocr import LineTracker, LootParser, WinOcr
 from version import REPO, VERSION
-from detect import (GRID, POSITIONS, monitors, place_window, window_frame, window_title, Detector, WindowRegistry, capture_thumb, client_rect, grab, root_window_at, set_dpi_aware,
+from detect import (foreground_window, window_exe, window_pid, GRID, POSITIONS, monitors, place_window, window_frame, window_title, Detector, WindowRegistry, capture_thumb, client_rect, grab, root_window_at, set_dpi_aware,
                     to_relative, virtual_screen, window_pid)
 from core import (PriceDB, Session, append_log, fmt_hms, fmt_money, fmt_money_short,
                   load_json, save_json)
@@ -94,6 +94,7 @@ DEFAULT_SETTINGS = {
     "opacity": 1.0,          # 투명도 기본 100%
     "theme": None,           # 바탕색 {"bg","panel","chip"} (None = 기본 남색)
     "topmost": True,
+    "top_mode": "game",      # game: 거상 창을 볼 때만 맨 위 / always: 항상 맨 위 / off: 맨 위 아님
     "pos": None,
     "detect": {
         "enabled": True,
@@ -282,7 +283,8 @@ class App:
                 pass
         self.root.configure(bg=BG)
         self.root.overrideredirect(True)
-        self.root.attributes("-topmost", bool(self.settings["topmost"]))
+        self._top_now = None
+        self.apply_top()
         try:
             self.root.attributes("-alpha", float(self.settings["opacity"]))
         except tk.TclError:
@@ -619,8 +621,11 @@ class App:
     # ------------------------------------------------------------ 메뉴
     def _build_menu(self):
         m = tk.Menu(self.root, tearoff=0)
-        self.var_top = tk.BooleanVar(value=bool(self.settings["topmost"]))
-        m.add_checkbutton(label="항상 위에 표시", variable=self.var_top, command=self.set_topmost)
+        self.var_top = tk.StringVar(value=self.settings.get("top_mode", "game"))
+        tp = tk.Menu(m, tearoff=0)
+        for val, label in (("game", "거상 창 위에서만 (인터넷·다른 창 열면 뒤로)"), ("always", "항상 맨 위"), ("off", "맨 위에 두지 않음")):
+            tp.add_radiobutton(label=label, value=val, variable=self.var_top, command=self.set_topmost)
+        m.add_cascade(label="맨 위에 표시", menu=tp)
         op = tk.Menu(m, tearoff=0)
         op.add_command(label="투명도", state="disabled")
         for v in (1.0, 0.9, 0.8, 0.7, 0.6):
@@ -881,8 +886,39 @@ class App:
             messagebox.showerror(APP_NAME, str(ex), parent=self.root)
 
     def set_topmost(self):
-        self.settings["topmost"] = self.var_top.get()
-        self.root.attributes("-topmost", self.settings["topmost"])
+        self.settings["top_mode"] = self.var_top.get()
+        self.save_settings()
+        self.apply_top()
+
+    def apply_top(self):
+        """맨 위 표시: 'game' 이면 거상 창(또는 이 프로그램)이 앞에 있을 때만 맨 위, 다른 창이 앞이면 뒤로"""
+        mode = self.settings.get("top_mode", "game")
+        if mode == "always":
+            on = True
+        elif mode == "off":
+            on = False
+        else:
+            on = self._top_now if self._top_now is not None else True
+            try:
+                fg = foreground_window()
+                if fg:
+                    if window_pid(fg) == os.getpid():
+                        on = True if self._top_now is None else self._top_now   # 이 프로그램을 누른 경우: 그대로
+                    else:
+                        exes = {(v or {}).get("exe") for v in self.settings.get("windows", {}).values()}
+                        exes.add(self.wins.default_exe or "gersang.exe")
+                        exe = (window_exe(fg) or "").lower()
+                        on = bool(exe) and exe in {(e or "").lower() for e in exes if e}
+            except Exception:
+                pass
+        if on != self._top_now:
+            self._top_now = on
+            try:
+                self.root.attributes("-topmost", on)
+                if on:
+                    self.root.lift()
+            except Exception:
+                pass
         self.save_settings()
 
     def set_theme(self, bg, panel, chip):
@@ -1156,6 +1192,7 @@ class App:
                     elif new == "field" and prev == "battle":
                         sess.battle_end()            # 완료 전투 +1
             self.refresh_detect_status()
+            self.apply_top()
             self._pos_tick = getattr(self, "_pos_tick", 0) + 1
             if self._pos_tick % 3 == 0:              # 1.2초마다 창 위치 확인
                 self.apply_win_pos()

@@ -492,3 +492,12 @@ def window_frame(hwnd):
         return _frame(hwnd)[1]
     except Exception:
         return None
+
+
+def foreground_window():
+    g = _init_w32()
+    if not g:
+        return 0
+    ctypes, wt, u, k = g
+    u.GetForegroundWindow.restype = wt.HWND
+    return _hv(u.GetForegroundWindow())
