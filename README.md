@@ -25,12 +25,9 @@
 
 ## 새 버전 배포하는 법
 1. 코드 수정 후 `release_notes.md`에 이번 변경 내용 작성
-2. 커밋·푸시 후 태그 올리기
-   ```
-   git tag v2.1.0
-   git push origin v2.1.0
-   ```
-   (또는 GitHub → Actions → release → Run workflow 에 버전 입력)
+2. `version.py` 의 `VERSION` 을 올려서 (예: "2.7.0") main 에 커밋·푸시
+   → Actions가 자동으로 v2.7.0 태그·릴리스를 만들고 exe 빌드
+   (태그를 직접 올리거나 GitHub → Actions → release → Run workflow 로도 가능)
 3. GitHub Actions가 Windows에서 exe를 빌드해 Releases에 올림 (약 3~5분)
 4. 이미 쓰고 있는 사람은 프로그램을 켤 때 「⬆ 업데이트」 버튼이 뜨고, 누르면 자동 교체·재실행
 

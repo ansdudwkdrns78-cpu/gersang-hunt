@@ -1,9 +1,12 @@
-# v로 시작하는 태그를 올리면 (예: v2.1.0) Windows에서 exe를 빌드해 GitHub Releases에 올림.
+# version.py 의 VERSION 을 올려서 main 에 푸시하면 (또는 v* 태그를 올리면)
+# Windows에서 exe를 빌드하고, v<버전> 태그·릴리스를 만들어 GitHub Releases에 올림.
 # 프로그램은 실행할 때 Releases의 최신 버전을 확인해서 자동 업데이트함.
 name: release
 
 on:
   push:
+    branches: [main]
+    paths: ["version.py", ".github/workflows/release.yml"]
     tags: ["v*"]
   workflow_dispatch:
     inputs:
@@ -28,7 +31,8 @@ jobs:
         shell: bash
         run: |
           VER="${{ github.event.inputs.version }}"
-          if [ -z "$VER" ]; then VER="${GITHUB_REF_NAME#v}"; fi
+          if [ -z "$VER" ] && [[ "$GITHUB_REF" == refs/tags/* ]]; then VER="${GITHUB_REF_NAME#v}"; fi
+          if [ -z "$VER" ]; then VER=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' version.py); fi
           echo "VER=$VER" >> "$GITHUB_ENV"
           printf 'VERSION = "%s"\nREPO = "%s"\n' "$VER" "$GITHUB_REPOSITORY" > version.py
           cat version.py
@@ -47,6 +51,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.VER }}
+          target_commitish: ${{ github.sha }}
           name: v${{ env.VER }}
           files: dist/GersangHunt.exe
           body_path: release_notes.md
