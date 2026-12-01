@@ -20,7 +20,7 @@ from collections import deque
 import updater
 from ocr import LineTracker, LootParser, WinOcr
 from version import REPO, VERSION
-from detect import (Detector, WindowRegistry, capture_thumb, client_rect, grab, root_window_at, set_dpi_aware,
+from detect import (POSITIONS, monitors, place_window, Detector, WindowRegistry, capture_thumb, client_rect, grab, root_window_at, set_dpi_aware,
                     to_relative, virtual_screen, window_pid)
 from core import (PriceDB, Session, append_log, fmt_hms, fmt_money, fmt_money_short,
                   load_json, save_json)
@@ -88,6 +88,8 @@ def migrate_old_files():
 DEFAULT_SETTINGS = {
     "hotkeys": {"client": "F7"},     # 시작(F8)·전투(F9)는 v2.9.0, 전리품 추가(F10)는 v3.0.0에서 삭제
     "clients": 3,            # 클라 수 (최대 3)
+    "win_pos": {},           # 거상 창 위치 고정 {"0": {"pos": "좌측 위", "mon": 0}}
+    "win_lock": True,        # 켜두면 창을 옮겨도 정해진 자리로 되돌림
     "party": False,          # 파티 묶음 보기: 모든 클라의 전리품·수익을 하나로 합쳐서 표시
     "opacity": 1.0,          # 투명도 기본 100%
     "theme": None,           # 바탕색 {"bg","panel","chip"} (None = 기본 남색)
@@ -577,6 +579,8 @@ class App:
         for n in (1, 2, 3):
             cl.add_command(label=f"{n}개", command=lambda n=n: self.set_clients(n))
         m.add_cascade(label="클라 수", menu=cl)
+        self.pos_menu = tk.Menu(m, tearoff=0, postcommand=self._fill_pos_menu)
+        m.add_cascade(label="거상 창 위치 고정", menu=self.pos_menu)
         m.add_separator()
         m.add_command(label="시세표 열기 (prices.csv)", command=lambda: self._open(P_PRICES))
         m.add_command(label="시세표 다시 읽기", command=self.reload_prices)
@@ -599,6 +603,71 @@ class App:
         self.menu = m
         self._menu_has_status = False
         self.root.bind("<Button-3>", lambda e: self.open_menu())
+
+    def _fill_pos_menu(self):
+        """거상 창 위치 고정 메뉴: 클라마다 모니터·위치 고르기 (열 때마다 모니터 수를 다시 확인)"""
+        pm = self.pos_menu
+        pm.delete(0, "end")
+        wp = self.settings.setdefault("win_pos", {})
+        ms = monitors() or [(0, 0, 0, 0)]
+        for i in range(len(self.sessions)):
+            cur = wp.get(str(i)) or {}
+            sub = tk.Menu(pm, tearoff=0)
+            for mi, mon in enumerate(ms):
+                if len(ms) > 1:
+                    sub.add_command(label=f"모니터 {mi + 1}" + (" (주 모니터)" if mi == 0 else "") + f"  {mon[2]}x{mon[3]}",
+                                    state="disabled")
+                for p in POSITIONS:
+                    on = cur.get("pos") == p and cur.get("mon", 0) == mi
+                    sub.add_command(label=("   ● " if on else "   ○ ") + p,
+                                    command=lambda i=i, p=p, mi=mi: self.set_win_pos(i, p, mi))
+                if len(ms) > 1 and mi < len(ms) - 1:
+                    sub.add_separator()
+            sub.add_separator()
+            sub.add_command(label=("● " if not cur else "○ ") + "고정 안 함", command=lambda i=i: self.set_win_pos(i, None, 0))
+            label = f"클라 {i + 1}" + (f"  →  {'모니터 ' + str(cur.get('mon', 0) + 1) + ' ' if len(ms) > 1 else ''}{cur['pos']}"
+                                      if cur else "  (고정 안 함)")
+            pm.add_cascade(label=label, menu=sub)
+        pm.add_separator()
+        self.var_win_lock = tk.BooleanVar(value=bool(self.settings.get("win_lock", True)))
+        pm.add_checkbutton(label="계속 고정 (창을 옮겨도 제자리로)", variable=self.var_win_lock,
+                           command=lambda: (self.settings.__setitem__("win_lock", self.var_win_lock.get()),
+                                            self.save_settings()))
+        pm.add_command(label="지금 바로 정렬", command=lambda: self.apply_win_pos(force=True))
+
+    def set_win_pos(self, i, pos, mon):
+        wp = self.settings.setdefault("win_pos", {})
+        if pos:
+            wp[str(i)] = {"pos": pos, "mon": mon}
+        else:
+            wp.pop(str(i), None)
+        self.save_settings()
+        self.apply_win_pos(force=True)
+
+    def apply_win_pos(self, force=False):
+        """정해 둔 자리로 거상 창 이동. force=False(자동)일 땐 '계속 고정'이 켜져 있거나 새로 찾은 창만"""
+        wp = self.settings.get("win_pos") or {}
+        if not wp:
+            return
+        seen = getattr(self, "_placed", {})
+        self._placed = seen
+        moved = 0
+        for i in range(len(self.sessions)):
+            c = wp.get(str(i))
+            if not c:
+                continue
+            h = self.wins.resolve(i)
+            if not h:
+                continue
+            if force or self.settings.get("win_lock", True) or seen.get(i) != h:
+                try:
+                    if place_window(h, c["pos"], int(c.get("mon", 0))):
+                        moved += 1
+                except Exception as ex:
+                    print("place error:", ex)
+                seen[i] = h                      # 새로 켠 창은 한 번은 꼭 자리로
+        if force and moved:
+            self.notice(f"거상 창 {moved}개를 정해 둔 자리로 옮겼어요")
 
     def open_menu(self):
         """⚙ 설정 버튼: 맨 위에 전투 감지·전리품 인식 켜기/끄기 상태를 그때그때 보여줌"""
@@ -911,6 +980,9 @@ class App:
                     elif new == "field" and prev == "battle":
                         sess.battle_end()            # 완료 전투 +1
             self.refresh_detect_status()
+            self._pos_tick = getattr(self, "_pos_tick", 0) + 1
+            if self._pos_tick % 3 == 0:              # 1.2초마다 창 위치 확인
+                self.apply_win_pos()
         except Exception as ex:  # 감지 오류로 프로그램이 멈추지 않도록
             print("detect error:", ex)
         self.root.after(400, self.detect_loop)

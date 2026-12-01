@@ -389,3 +389,93 @@ class WindowRegistry:
         if c is not None:
             c["last"] = [cl[0], cl[1]]
         return to_absolute(rel, cl)
+
+
+# ───────── 거상 창 위치 고정 ─────────
+POSITIONS = ["좌측 위", "우측 위", "좌측 아래", "우측 아래", "가운데"]
+
+
+def monitors():
+    """모니터 목록 [(x, y, w, h) 작업영역(작업표시줄 제외)], 주 모니터가 맨 앞"""
+    g = _init_w32()
+    if not g:
+        return []
+    ctypes, wt, u, k = g
+
+    class MI(ctypes.Structure):
+        _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT), ("rcWork", wt.RECT), ("dwFlags", wt.DWORD)]
+    out = []
+    proto = ctypes.WINFUNCTYPE(wt.BOOL, wt.HMONITOR, wt.HDC, ctypes.POINTER(wt.RECT), wt.LPARAM)
+
+    def cb(hm, hdc, rc, lp):
+        mi = MI()
+        mi.cbSize = ctypes.sizeof(MI)
+        if u.GetMonitorInfoW(hm, ctypes.byref(mi)):
+            r = mi.rcWork
+            out.append((bool(mi.dwFlags & 1), r.left, r.top, r.right - r.left, r.bottom - r.top))
+        return True
+    u.GetMonitorInfoW.argtypes = [wt.HMONITOR, ctypes.c_void_p]
+    u.EnumDisplayMonitors(None, None, proto(cb), 0)
+    out.sort(key=lambda m: (not m[0], m[1], m[2]))     # 주 모니터 먼저, 나머지는 왼쪽부터
+    return [m[1:] for m in out]
+
+
+def _frame(hwnd):
+    """(창 전체 사각형, 보이는 테두리 사각형) — Win10/11의 투명 테두리 보정용"""
+    g = _init_w32()
+    ctypes, wt, u, k = g
+    r = wt.RECT()
+    u.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+    if not u.GetWindowRect(hwnd, ctypes.byref(r)):
+        return None, None
+    full = (r.left, r.top, r.right, r.bottom)
+    vis = full
+    try:
+        v = wt.RECT()
+        if ctypes.windll.dwmapi.DwmGetWindowAttribute(wt.HWND(hwnd), 9, ctypes.byref(v), ctypes.sizeof(v)) == 0:
+            vis = (v.left, v.top, v.right, v.bottom)
+    except Exception:
+        pass
+    return full, vis
+
+
+def target_pos(hwnd, pos, mon):
+    """창을 모니터 mon 의 pos 위치에 붙일 때 창 왼쪽 위 좌표 (크기는 그대로)"""
+    ms = monitors()
+    if not ms or pos not in POSITIONS:
+        return None
+    mx, my, mw, mh = ms[mon] if 0 <= mon < len(ms) else ms[0]
+    full, vis = _frame(hwnd)
+    if not full:
+        return None
+    vw, vh = vis[2] - vis[0], vis[3] - vis[1]
+    if "좌측" in pos:
+        vx = mx
+    elif "우측" in pos:
+        vx = mx + mw - vw
+    else:
+        vx = mx + (mw - vw) // 2
+    if "위" in pos:
+        vy = my
+    elif "아래" in pos:
+        vy = my + mh - vh
+    else:
+        vy = my + (mh - vh) // 2
+    return vx - (vis[0] - full[0]), vy - (vis[1] - full[1])   # 보이는 테두리가 모니터 가장자리에 딱 붙게
+
+
+def place_window(hwnd, pos, mon):
+    """창 이동. 이미 그 자리면 아무것도 안 함. 움직였으면 True"""
+    g = _init_w32()
+    if not g or not hwnd:
+        return False
+    ctypes, wt, u, k = g
+    if u.IsIconic(hwnd):
+        return False                                  # 최소화된 창은 건드리지 않음
+    t = target_pos(hwnd, pos, mon)
+    full, _ = _frame(hwnd)
+    if not t or not full or (abs(full[0] - t[0]) <= 1 and abs(full[1] - t[1]) <= 1):
+        return False
+    u.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT]
+    SWP = 0x0001 | 0x0004 | 0x0010                    # NOSIZE | NOZORDER | NOACTIVATE
+    return bool(u.SetWindowPos(hwnd, None, int(t[0]), int(t[1]), 0, 0, SWP))
