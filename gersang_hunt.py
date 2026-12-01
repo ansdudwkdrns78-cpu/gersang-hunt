@@ -4,7 +4,7 @@
  - 사냥 경과 시간 (전투 / 비전투)
  - 완료 전투 · 평균 전투 시간
  - 누적 수익 · 획득 전리품 목록
-단축키(기본): F8 사냥 시작/일시정지, F9 전투 시작/완료, F10 전리품 추가, F7 클라 전환
+단축키: F10 클라 1, F11 클라 2, F12 클라 3
 """
 import os
 import queue
@@ -87,7 +87,7 @@ def migrate_old_files():
             pass
 
 DEFAULT_SETTINGS = {
-    "hotkeys": {"client": "F7"},     # 시작(F8)·전투(F9)는 v2.9.0, 전리품 추가(F10)는 v3.0.0에서 삭제
+    "hotkeys": {"client1": "F10", "client2": "F11", "client3": "F12"},   # 클라 1·2·3 보기
     "clients": 3,            # 클라 수 (최대 3)
     "win_pos": {},           # 거상 창 위치 고정 {"0": {"pos": "좌측 위", "mon": 0}}
     "win_lock": True,        # 켜두면 창을 옮겨도 정해진 자리로 되돌림
@@ -181,11 +181,11 @@ def parse_hotkey(s):
 
 
 class HotkeyThread(threading.Thread):
-    """RegisterHotKey 로 게임 창이 활성 상태여도 단축키를 받음"""
+    """키 상태를 0.03초마다 확인해서 단축키를 받음 (게임 창이 앞에 있어도 동작, 게임 쪽 키 입력은 막지 않음)"""
 
     def __init__(self, bindings, out_q):
         super().__init__(daemon=True)
-        self.bindings = bindings  # action -> "F9"
+        self.bindings = bindings  # action -> "F10"
         self.q = out_q
         self.failed = []
 
@@ -193,19 +193,27 @@ class HotkeyThread(threading.Thread):
         if os.name != "nt":
             return
         import ctypes
-        from ctypes import wintypes
-        user32 = ctypes.windll.user32
-        ids = {}
-        for i, (action, key) in enumerate(self.bindings.items(), start=1):
+        import time as _t
+        gks = ctypes.windll.user32.GetAsyncKeyState
+        gks.restype = ctypes.c_short
+        mod_vk = {0x1: (0x12,), 0x2: (0x11,), 0x4: (0x10,), 0x8: (0x5B, 0x5C)}
+        keys = []
+        for action, key in self.bindings.items():
             mods, vk = parse_hotkey(key)
-            if vk is None or not user32.RegisterHotKey(None, i, mods | 0x4000, vk):
+            if vk is None:
                 self.failed.append(key)
                 continue
-            ids[i] = action
-        msg = wintypes.MSG()
-        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
-            if msg.message == 0x0312 and msg.wParam in ids:  # WM_HOTKEY
-                self.q.put(ids[msg.wParam])
+            keys.append((action, mods, vk))
+        down = {}
+        while True:
+            for action, mods, vk in keys:
+                now = bool(gks(vk) & 0x8000)
+                if now and not down.get(vk):
+                    ok = all(any(gks(v) & 0x8000 for v in mod_vk[m]) == bool(mods & m) for m in mod_vk)
+                    if ok:
+                        self.q.put(action)
+                down[vk] = now
+            _t.sleep(0.03)
 
 
 # ---------------------------------------------------------------- 메인 창
@@ -214,7 +222,7 @@ class App:
         self.settings = dict(DEFAULT_SETTINGS)
         self.settings.update(load_json(P_SETTINGS, {}))
         hk = {**DEFAULT_SETTINGS["hotkeys"], **self.settings.get("hotkeys", {})}
-        for k in ("run", "battle", "loot"):  # 예전 설정에 남아 있어도 등록하지 않음 (게임에서 F8·F9·F10 그대로 사용)
+        for k in ("run", "battle", "loot", "client"):  # 예전 단축키(F7 클라 전환 등)는 모두 삭제
             hk.pop(k, None)
         self.settings["hotkeys"] = hk
         self.settings["detect"] = {**DEFAULT_SETTINGS["detect"], **self.settings.get("detect", {})}
@@ -983,7 +991,7 @@ class App:
         hk = self.settings["hotkeys"]
         messagebox.showinfo(APP_NAME, (
             "· 전리품 추가: '전리품 획득 목록' 창의 ＋ 추가\n"
-            f"{hk['client']}  클라 전환 (배지 클릭도 가능)\n\n"
+            f"{hk.get('client1', 'F10')} 클라 1  ·  {hk.get('client2', 'F11')} 클라 2  ·  {hk.get('client3', 'F12')} 클라 3 보기\n\n"
             "· 자동감지 ON: 전투 화면이 보이면 전투 시작, 필드로 돌아오면 완료 전투 +1\n"
             "  첫 전투 때 사냥이 자동 시작되고, 전투 없이 1분이 지나면\n"
             "  마지막 전투가 끝난 시각으로 사냥이 자동 일시정지돼요 (⚙ 감지설정에서 시간 변경)\n"
@@ -1005,6 +1013,16 @@ class App:
 
     def toggle_battle(self):
         self.s.toggle_battle()
+
+    def select_client(self, i):
+        if i >= len(self.sessions):
+            self.notice(f"클라 {i + 1} 없음 (⚙ 설정 → 클라 수)", ms=2500)
+            return
+        self.cur = i
+        self._chip_sig = None
+        self.notice(f"{self.s.name} 보기" + (" (파티 묶음 켜짐: 전리품·수익은 합계)" if self.party_on() else ""), ms=2500)
+        if self.loot_win and self.loot_win.winfo_exists():
+            self.refresh_loot_list()
 
     def next_client(self):
         self.cur = (self.cur + 1) % len(self.sessions)
@@ -1033,10 +1051,8 @@ class App:
         try:
             while True:
                 a = self.hk_q.get_nowait()
-                if a == "loot":
-                    self.open_add_loot()
-                elif a == "client":
-                    self.next_client()
+                if a in ("client1", "client2", "client3"):
+                    self.select_client(int(a[-1]) - 1)
         except queue.Empty:
             pass
 
