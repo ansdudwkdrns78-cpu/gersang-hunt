@@ -392,7 +392,10 @@ class WindowRegistry:
 
 
 # ───────── 거상 창 위치 고정 ─────────
-POSITIONS = ["좌측 위", "우측 위", "좌측 아래", "우측 아래", "가운데"]
+GRID = [["좌측 위", "위 가운데", "우측 위"],
+        ["좌측 가운데", "가운데", "우측 가운데"],
+        ["좌측 아래", "아래 가운데", "우측 아래"]]
+POSITIONS = [p for row in GRID for p in row]
 
 
 def monitors():
@@ -479,3 +482,13 @@ def place_window(hwnd, pos, mon):
     u.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT]
     SWP = 0x0001 | 0x0004 | 0x0010                    # NOSIZE | NOZORDER | NOACTIVATE
     return bool(u.SetWindowPos(hwnd, None, int(t[0]), int(t[1]), 0, 0, SWP))
+
+
+def window_frame(hwnd):
+    """화면에 보이는 창 테두리 (x0, y0, x1, y1), 못 구하면 None"""
+    if not _init_w32() or not hwnd:
+        return None
+    try:
+        return _frame(hwnd)[1]
+    except Exception:
+        return None

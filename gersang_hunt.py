@@ -20,7 +20,7 @@ from collections import deque
 import updater
 from ocr import LineTracker, LootParser, WinOcr
 from version import REPO, VERSION
-from detect import (POSITIONS, monitors, place_window, Detector, WindowRegistry, capture_thumb, client_rect, grab, root_window_at, set_dpi_aware,
+from detect import (GRID, POSITIONS, monitors, place_window, window_frame, window_title, Detector, WindowRegistry, capture_thumb, client_rect, grab, root_window_at, set_dpi_aware,
                     to_relative, virtual_screen, window_pid)
 from core import (PriceDB, Session, append_log, fmt_hms, fmt_money, fmt_money_short,
                   load_json, save_json)
@@ -579,8 +579,7 @@ class App:
         for n in (1, 2, 3):
             cl.add_command(label=f"{n}개", command=lambda n=n: self.set_clients(n))
         m.add_cascade(label="클라 수", menu=cl)
-        self.pos_menu = tk.Menu(m, tearoff=0, postcommand=self._fill_pos_menu)
-        m.add_cascade(label="거상 창 위치 고정", menu=self.pos_menu)
+        m.add_command(label="거상 창 위치 고정…", command=self.open_pos_window)
         m.add_separator()
         m.add_command(label="시세표 열기 (prices.csv)", command=lambda: self._open(P_PRICES))
         m.add_command(label="시세표 다시 읽기", command=self.reload_prices)
@@ -604,36 +603,170 @@ class App:
         self._menu_has_status = False
         self.root.bind("<Button-3>", lambda e: self.open_menu())
 
-    def _fill_pos_menu(self):
-        """거상 창 위치 고정 메뉴: 클라마다 모니터·위치 고르기 (열 때마다 모니터 수를 다시 확인)"""
-        pm = self.pos_menu
-        pm.delete(0, "end")
+    def open_pos_window(self):
+        """거상 창 위치 고정: 클라마다 모니터 그림(3x3 칸)을 눌러 자리를 정함. 지금 창 위치가 파랗게 실시간 표시"""
+        if getattr(self, "pos_win", None) and self.pos_win.winfo_exists():
+            self.pos_win.lift()
+            return
+        ACC, ACC_D, CELL, CELL_H, CARD, LINE = "#2b8fc6", "#1d5f86", "#2c3038", "#3a404b", "#1d2026", "#111317"
+        w = tk.Toplevel(self.root)
+        w.title("거상 창 위치 고정")
+        w.configure(bg=BG, padx=12, pady=10)
+        w.attributes("-topmost", True)
+        w.resizable(False, False)
+        self.pos_win = w
         wp = self.settings.setdefault("win_pos", {})
-        ms = monitors() or [(0, 0, 0, 0)]
-        for i in range(len(self.sessions)):
+        ms = monitors() or [(0, 0, 1920, 1080)]
+        n = len(self.sessions)
+        CW, CH = 300, max(120, min(200, int(300 * ms[0][3] / max(1, ms[0][2]))))
+
+        head = tk.Frame(w, bg=BG)
+        head.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        tk.Label(head, text="거상 창 위치", bg=BG, fg=TEXT, font=F(13, True)).pack(side="left")
+        lb_cnt = tk.Label(head, text="", bg=CHIP, fg=TEXT, font=F(9), padx=7)
+        lb_cnt.pack(side="left", padx=8)
+
+        def chip(text, cmd):
+            b = tk.Label(head, text=text, bg="#1b2a36", fg="#cfe9f7", font=F(9, True), padx=10, pady=3, cursor="hand2")
+            b.bind("<Button-1>", lambda e: cmd())
+            b.pack(side="right", padx=(6, 0))
+            return b
+
+        def toggle_lock():
+            self.settings["win_lock"] = not self.settings.get("win_lock", True)
+            self.save_settings()
+            paint_lock()
+
+        def paint_lock():
+            on = self.settings.get("win_lock", True)
+            bt_lock.config(text=("◉ 계속 고정 켜짐" if on else "○ 계속 고정 꺼짐"), fg=("#cfe9f7" if on else SUB))
+        chip("⤓ 지금 정렬", lambda: self.apply_win_pos(force=True))
+        bt_lock = chip("", toggle_lock)
+        paint_lock()
+        tk.Label(w, text="칸을 누르면 그 자리로 바로 옮겨요.  파란 사각형이 지금 거상 창 위치예요.",
+                 bg=BG, fg=SUB, font=F(9)).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
+
+        cards = []
+        for i in range(n):
+            card = tk.Frame(w, bg=CARD, highlightthickness=1, highlightbackground=BORDER, padx=10, pady=8)
+            card.grid(row=2 + i // 2, column=i % 2, padx=(0 if i % 2 == 0 else 6, 0), pady=(0, 6), sticky="n")
+            top = tk.Frame(card, bg=CARD)
+            top.pack(fill="x")
+            tk.Label(top, text=str(i + 1), bg="#3a3322", fg=GOLD, font=F(11, True), width=2).pack(side="left")
+            lb_name = tk.Label(top, text="", bg=CARD, fg=TEXT, font=F(10, True))
+            lb_name.pack(side="left", padx=8)
+            seg = tk.Frame(top, bg=LINE)
+            seg.pack(side="right")
+            cv = tk.Canvas(card, width=CW, height=CH, bg=CARD, highlightthickness=0, cursor="hand2")
+            cv.pack(pady=(8, 6))
+            bot = tk.Frame(card, bg=CARD)
+            bot.pack(fill="x")
+            lb_state = tk.Label(bot, text="", bg=CARD, fg=SUB, font=F(9))
+            lb_state.pack(side="left")
+            bt_off = tk.Label(bot, text="고정 해제", bg=CHIP, fg=SUB, font=F(9), padx=8, pady=2, cursor="hand2")
+            bt_off.pack(side="right")
+            c = {"i": i, "cv": cv, "name": lb_name, "state": lb_state, "seg": seg, "segs": [], "hover": None,
+                 "mon": int((wp.get(str(i)) or {}).get("mon", 0)) % len(ms)}
+            bt_off.bind("<Button-1>", lambda e, c=c: (self.set_win_pos(c["i"], None, 0), draw(c)))
+            for mi in range(len(ms)):
+                b = tk.Label(seg, text=str(mi + 1), font=F(9, True), width=3, pady=1, cursor="hand2")
+                b.pack(side="left", padx=1, pady=1)
+                b.bind("<Button-1>", lambda e, c=c, mi=mi: pick_mon(c, mi))
+                c["segs"].append(b)
+            if len(ms) < 2:
+                seg.pack_forget()
+            cv.bind("<Motion>", lambda e, c=c: hover(c, e))
+            cv.bind("<Leave>", lambda e, c=c: (c.__setitem__("hover", None), draw(c)))
+            cv.bind("<Button-1>", lambda e, c=c: click(c, e))
+            cards.append(c)
+
+        def geom(c):
+            mx, my, mw, mh = ms[c["mon"]]
+            s = min((CW - 8) / mw, (CH - 8) / mh)
+            ox, oy = (CW - mw * s) / 2, (CH - mh * s) / 2
+            return mx, my, mw, mh, s, ox, oy
+
+        def cell_at(c, e):
+            mx, my, mw, mh, s, ox, oy = geom(c)
+            col, row = int((e.x - ox) / (mw * s / 3)), int((e.y - oy) / (mh * s / 3))
+            return (row, col) if 0 <= row < 3 and 0 <= col < 3 and e.x >= ox and e.y >= oy else None
+
+        def hover(c, e):
+            h = cell_at(c, e)
+            if h != c["hover"]:
+                c["hover"] = h
+                draw(c)
+
+        def click(c, e):
+            h = cell_at(c, e)
+            if h:
+                self.set_win_pos(c["i"], GRID[h[0]][h[1]], c["mon"])
+                draw(c)
+
+        def pick_mon(c, mi):
+            c["mon"] = mi
+            cur = wp.get(str(c["i"]))
+            if cur:                                   # 이미 고정돼 있으면 같은 자리 그대로 그 모니터로
+                self.set_win_pos(c["i"], cur["pos"], mi)
+            draw(c)
+
+        def draw(c):
+            cv, i = c["cv"], c["i"]
+            cv.delete("all")
+            mx, my, mw, mh, s, ox, oy = geom(c)
+            cw, ch, gap = mw * s / 3, mh * s / 3, 3
             cur = wp.get(str(i)) or {}
-            sub = tk.Menu(pm, tearoff=0)
-            for mi, mon in enumerate(ms):
-                if len(ms) > 1:
-                    sub.add_command(label=f"모니터 {mi + 1}" + (" (주 모니터)" if mi == 0 else "") + f"  {mon[2]}x{mon[3]}",
-                                    state="disabled")
-                for p in POSITIONS:
-                    on = cur.get("pos") == p and cur.get("mon", 0) == mi
-                    sub.add_command(label=("   ● " if on else "   ○ ") + p,
-                                    command=lambda i=i, p=p, mi=mi: self.set_win_pos(i, p, mi))
-                if len(ms) > 1 and mi < len(ms) - 1:
-                    sub.add_separator()
-            sub.add_separator()
-            sub.add_command(label=("● " if not cur else "○ ") + "고정 안 함", command=lambda i=i: self.set_win_pos(i, None, 0))
-            label = f"클라 {i + 1}" + (f"  →  {'모니터 ' + str(cur.get('mon', 0) + 1) + ' ' if len(ms) > 1 else ''}{cur['pos']}"
-                                      if cur else "  (고정 안 함)")
-            pm.add_cascade(label=label, menu=sub)
-        pm.add_separator()
-        self.var_win_lock = tk.BooleanVar(value=bool(self.settings.get("win_lock", True)))
-        pm.add_checkbutton(label="계속 고정 (창을 옮겨도 제자리로)", variable=self.var_win_lock,
-                           command=lambda: (self.settings.__setitem__("win_lock", self.var_win_lock.get()),
-                                            self.save_settings()))
-        pm.add_command(label="지금 바로 정렬", command=lambda: self.apply_win_pos(force=True))
+            for r in range(3):
+                for k in range(3):
+                    x0, y0 = ox + k * cw, oy + r * ch
+                    fixed = cur.get("pos") == GRID[r][k] and int(cur.get("mon", 0)) == c["mon"]
+                    fill = CELL_H if c["hover"] == (r, k) else CELL
+                    cv.create_rectangle(x0 + gap / 2, y0 + gap / 2, x0 + cw - gap / 2, y0 + ch - gap / 2,
+                                        fill=fill, outline=(GOLD if fixed else ""), width=2)
+            h = self.wins.resolve(i)
+            fr = window_frame(h) if h else None
+            if fr:                                    # 지금 거상 창 (이 모니터와 겹치는 부분만)
+                x0, y0 = max(fr[0], mx), max(fr[1], my)
+                x1, y1 = min(fr[2], mx + mw), min(fr[3], my + mh)
+                if x1 > x0 and y1 > y0:
+                    cv.create_rectangle(ox + (x0 - mx) * s, oy + (y0 - my) * s, ox + (x1 - mx) * s, oy + (y1 - my) * s,
+                                        fill=ACC_D, outline=ACC, width=2)
+                    for k in (1, 2):                  # 칸 선이 창 위로도 보이게
+                        cv.create_line(ox + k * cw, oy, ox + k * cw, oy + mh * s, fill=CARD, width=gap)
+                        cv.create_line(ox, oy + k * ch, ox + mw * s, oy + k * ch, fill=CARD, width=gap)
+            if c["hover"]:
+                r, k = c["hover"]
+                cv.create_text(ox + (k + .5) * cw, oy + (r + .5) * ch, text=GRID[r][k], fill=TEXT, font=F(9, True))
+            # 머리글·상태
+            if h:
+                t = (window_title(h) or "거상").strip()
+                c["name"].config(text=t[:16], fg=TEXT)
+            else:
+                c["name"].config(text="미실행", fg=DIM)
+            for mi, b in enumerate(c["segs"]):
+                b.config(bg=(ACC if mi == c["mon"] else LINE), fg=(TEXT if mi == c["mon"] else SUB))
+            if cur:
+                mon_t = f"모니터 {int(cur.get('mon', 0)) + 1} · " if len(ms) > 1 else ""
+                c["state"].config(text=f"● {mon_t}{cur['pos']} 고정", fg=GOLD)
+            else:
+                c["state"].config(text="고정 안 함", fg=DIM)
+
+        def loop():
+            if not w.winfo_exists():
+                return
+            run = 0
+            for c in cards:
+                draw(c)
+                run += bool(self.wins.resolve(c["i"]))
+            lb_cnt.config(text=f"{run} / {n}")
+            w.after(500, loop)
+        loop()
+        w.update_idletasks()
+        x = self.root.winfo_x()
+        y = self.root.winfo_y() + self.root.winfo_height() + 4
+        if y + w.winfo_reqheight() > self.root.winfo_screenheight():
+            y = max(0, self.root.winfo_y() - w.winfo_reqheight() - 30)
+        w.geometry(f"+{x}+{y}")
 
     def set_win_pos(self, i, pos, mon):
         wp = self.settings.setdefault("win_pos", {})
