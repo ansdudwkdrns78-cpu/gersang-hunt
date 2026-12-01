@@ -40,9 +40,11 @@ def expand_names(text):
 
 
 class PriceDB:
-    """prices.csv : 아이템,단가,구분  (구분 = 육의전 / 상재x1.3 / 상재(고정가) / 직접입력)"""
+    """prices.csv : 아이템,단가,구분,직접수정
+    구분 = 육의전 / 상재x1.3 / 상재(고정가) / 직접입력 / 거래불가
+    직접수정 = Y 이면 업데이트로 시세표가 바뀌어도 그 줄은 덮어쓰지 않음"""
 
-    HEADER = ["아이템", "단가", "구분"]
+    HEADER = ["아이템", "단가", "구분", "직접수정"]
 
     def __init__(self, path):
         self.path = path
@@ -62,14 +64,15 @@ class PriceDB:
                     price = int(float(str(row.get("단가") or "0").replace(",", "")))
                 except ValueError:
                     price = 0
-                self.items[name] = {"price": price, "kind": (row.get("구분") or "").strip()}
+                self.items[name] = {"price": price, "kind": (row.get("구분") or "").strip(),
+                                    "user": (row.get("직접수정") or "").strip().upper() == "Y"}
 
     def save(self):
         with open(self.path, "w", encoding="utf-8-sig", newline="") as f:
             w = csv.writer(f)
             w.writerow(self.HEADER)
             for name, v in sorted(self.items.items()):
-                w.writerow([name, v["price"], v["kind"]])
+                w.writerow([name, v["price"], v["kind"], "Y" if v.get("user") else ""])
 
     def kind(self, name):
         """'육의전' 또는 '상재' (상재x1.3 / 상재(고정가) / 직접입력 은 상재로 묶음)"""
@@ -80,13 +83,30 @@ class PriceDB:
         v = self.items.get(name)
         return v["price"] if v else 0
 
-    def set_price(self, name, price, kind=None):
+    def set_price(self, name, price, kind=None, user=True):
         cur = self.items.get(name, {"price": 0, "kind": "직접입력"})
         cur["price"] = int(price)
         if kind:
             cur["kind"] = kind
+        if user:
+            cur["user"] = True
         self.items[name] = cur
         self.save()
+
+    def merge_seed(self, seed):
+        """새 시세표(seed PriceDB)를 합침. 직접 고친 줄은 그대로 두고 나머지는 갱신·추가. (추가, 갱신) 개수 반환"""
+        added = updated = 0
+        for name, v in seed.items.items():
+            cur = self.items.get(name)
+            if cur is None:
+                self.items[name] = {"price": v["price"], "kind": v["kind"], "user": False}
+                added += 1
+            elif not cur.get("user") and (cur["price"] != v["price"] or cur["kind"] != v["kind"]):
+                cur["price"], cur["kind"] = v["price"], v["kind"]
+                updated += 1
+        if added or updated:
+            self.save()
+        return added, updated
 
     def search(self, q, limit=30):
         q = q.replace(" ", "")

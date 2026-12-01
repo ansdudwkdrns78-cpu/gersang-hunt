@@ -25,6 +25,7 @@ from core import (PriceDB, Session, append_log, fmt_hms, fmt_money, fmt_money_sh
                   load_json, save_json)
 
 APP_NAME = "거상 사냥 측정기"
+SEED_VERSION = "2026-12-02"   # prices_seed.csv 를 새로 만들 때마다 바꿀 것 (기존 사용자 시세표에 자동 반영)
 YUK = "#7fb3ff"   # 육의전 표시색
 
 if getattr(sys, "frozen", False):
@@ -373,6 +374,7 @@ class App:
         m.add_separator()
         m.add_command(label="시세표 열기 (prices.csv)", command=lambda: self._open(P_PRICES))
         m.add_command(label="시세표 다시 읽기", command=self.reload_prices)
+        m.add_command(label=f"시세 기준일 {SEED_VERSION} (아이템 {len(self.db.items):,}개)", state="disabled")
         m.add_command(label="사냥 기록 열기 (hunt_log.csv)", command=lambda: self._open(P_LOG))
         m.add_command(label="전투 감지 설정", command=self.open_detect_settings)
         m.add_command(label="전리품 인식 설정", command=self.open_ocr_settings)
@@ -774,7 +776,7 @@ class App:
                 elif kind == "loot" and i < len(self.sessions):
                     (name, qty, known), line = msg[2], msg[3]
                     if not known and name not in self.db.items:
-                        self.db.set_price(name, 0, "직접입력")   # 단가 미등록(빨간색)으로 추가
+                        self.db.set_price(name, 0, "직접입력", user=False)   # 단가 미등록(빨간색)으로 추가
                     self.sessions[i].add_loot(name, qty)
                     self.loot_log.appendleft((time.strftime("%H:%M:%S"), i, name, qty, line))
                     changed = True
@@ -1051,7 +1053,10 @@ class App:
             c.grid(row=0, column=i, padx=2, sticky="n")
             short = name if len(name) <= 5 else name[:4] + "…"
             a = tk.Label(c, text=short, bg=CHIP, fg=TEXT, font=F(8), width=6)
-            col = (YUK if self.db.kind(name) == "육의전" else GOLD) if self.db.price(name) else RED
+            if self.db.items.get(name, {}).get("kind") == "거래불가":
+                col = DIM
+            else:
+                col = (YUK if self.db.kind(name) == "육의전" else GOLD) if self.db.price(name) else RED
             b = tk.Label(c, text=f"x{qty}", bg=CHIP, fg=col, font=F(8, True))
             a.pack(padx=2, pady=(2, 0))
             b.pack(pady=(0, 2))
@@ -1309,13 +1314,15 @@ class App:
 def ensure_files():
     if not os.path.exists(P_SETTINGS):
         save_json(P_SETTINGS, DEFAULT_SETTINGS)
-    if not os.path.exists(P_PRICES):
-        seed = os.path.join(getattr(sys, "_MEIPASS", BASE), "prices_seed.csv")
-        if os.path.exists(seed):
-            with open(seed, encoding="utf-8-sig") as src, open(P_PRICES, "w", encoding="utf-8-sig") as dst:
-                dst.write(src.read())
-        else:
-            PriceDB(P_PRICES).save()
+    seed_path = os.path.join(getattr(sys, "_MEIPASS", BASE), "prices_seed.csv")
+    st = load_json(P_SETTINGS, {})
+    if not os.path.exists(P_PRICES) or st.get("seed_version") != SEED_VERSION:
+        db = PriceDB(P_PRICES)
+        if os.path.exists(seed_path) and os.path.abspath(seed_path) != os.path.abspath(P_PRICES):
+            db.merge_seed(PriceDB(seed_path))
+        db.save()
+        st["seed_version"] = SEED_VERSION
+        save_json(P_SETTINGS, {**DEFAULT_SETTINGS, **st})
 
 
 if __name__ == "__main__":
