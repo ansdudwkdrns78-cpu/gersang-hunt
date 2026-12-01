@@ -346,11 +346,26 @@ class DailyLedger:
     def save(self):
         save_json(self.path, self.days)
 
-    def credit(self, s, db, day=None):
-        """세션에서 아직 기입 안 한 몫만 오늘 날짜에 더함. 더한 금액 반환"""
+    def _delta(self, s, db):
         sang, yuk = s.profit_split(db)
         now = {"total": sang + yuk, "sang": sang, "yuk": yuk, "secs": int(s.elapsed()), "battles": s.battles}
-        delta = {k: now[k] - int(s.credited.get(k, 0)) for k in now}
+        return now, {k: now[k] - int(s.credited.get(k, 0)) for k in now}
+
+    def hold(self, s, db):
+        """저장·초기화: 달력엔 아직 안 쓰고 몫만 맡아 둠 → 다음 거상 종료·프로그램 종료 때 기입"""
+        now, delta = self._delta(s, db)
+        if any(delta.values()):
+            p = self.days.setdefault("_pending", {})
+            for k, v in delta.items():
+                p[k] = int(p.get(k, 0)) + v
+            s.credited = now
+            self.save()
+
+    def credit(self, s, db, day=None):
+        """세션에서 아직 기입 안 한 몫(+맡아 둔 몫)을 오늘 날짜에 더함. 더한 금액 반환"""
+        now, delta = self._delta(s, db)
+        for k, v in (self.days.pop("_pending", None) or {}).items():
+            delta[k] = delta.get(k, 0) + int(v)
         if not any(delta.values()):
             return 0
         day = day or datetime.now().strftime("%Y-%m-%d")

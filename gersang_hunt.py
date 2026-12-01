@@ -1056,6 +1056,7 @@ class App:
             for s in self.sessions[n:]:
                 if s.elapsed() > 0 or s.loot:
                     append_log(P_LOG, s, self.db)
+                    self.ledger.hold(s, self.db)
             self.sessions = self.sessions[:n]
         self.cur = min(self.cur, n - 1)
         self.save_settings()
@@ -1126,9 +1127,7 @@ class App:
             return
         if ans:
             append_log(P_LOG, s, self.db)
-            got = self.ledger.credit(s, self.db)        # 직접 저장 → 오늘 달력에 수익 기입
-            if got:
-                self.notice(f"오늘 수익에 {fmt_money_short(got)} 기입했어요 (▦ 달력)")
+            self.ledger.hold(s, self.db)                # 달력 기입은 거상 종료·프로그램 종료 때 (그때까지 맡아 둠)
         s.reset()
         self._chip_sig = None
         self.autosave(reschedule=False)
@@ -1390,7 +1389,7 @@ class App:
                 cells.append(cv)
         lb_info = tk.Label(w, text="날짜에 마우스를 올리면 자세히, 누르면 직접 수정", bg=BG, fg=DIM, font=F(9), anchor="w")
         lb_info.pack(fill="x")
-        tk.Label(w, text="거상을 종료하거나 '↺ 저장·초기화'로 저장할 때, 프로그램을 끌 때 그날 수익이 자동으로 기입돼요",
+        tk.Label(w, text="거상을 종료하거나 프로그램을 끌 때(트레이·설정 → 종료) 그날 수익이 자동으로 기입돼요",
                  bg=BG, fg=DIM, font=F(8), anchor="w").pack(fill="x")
 
         def info(day):
