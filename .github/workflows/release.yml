@@ -44,7 +44,7 @@ jobs:
 
       - name: exe 빌드
         run: >
-          pyinstaller --noconfirm --onefile --noconsole --name GersangHunt
+          pyinstaller --noconfirm --onefile --noconsole --uac-admin --name GersangHunt
           --add-data "prices_seed.csv;." --add-data "seed_version.txt;." --add-data "defaults.json;." --add-data "icon.ico;." --icon icon.ico --collect-all winrt gersang_hunt.py
 
       - name: 폴더째 받을 수 있는 압축 만들기
