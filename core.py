@@ -286,6 +286,7 @@ class Session:
             "started_at": self.started_at,
             "ended_at": self.ended_at or (datetime.now().strftime("%Y-%m-%d %H:%M:%S") if self.started_at else None),
             "credited": self.credited,
+            "running": self.running,       # 업데이트로 다시 켜질 때 사냥 이어가기용
         }
 
     @classmethod

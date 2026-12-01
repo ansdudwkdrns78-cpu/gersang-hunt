@@ -252,6 +252,10 @@ class App:
 
         data = load_json(P_SESSION, {})
         self.sessions = [Session.from_dict(d) for d in data.get("sessions", [])]
+        if data.get("resume_after_update"):            # 업데이트 재시작 직전에 사냥 중이던 클라는 이어서 진행
+            for d, ss in zip(data.get("sessions", []), self.sessions):
+                if d.get("running"):
+                    ss.start()
         n = min(3, max(1, int(self.settings.get("clients", 3))))
         if not self.settings.get("clients_v350"):          # 예전 기본값 2 → 3
             n = 3
@@ -334,6 +338,7 @@ class App:
         self.loot_log = deque(maxlen=50)   # (시각, 클라idx, 이름, 수량, 원문)
         self.update_info = None
         self.pending_update = None     # 내려받아 둔 새 exe 경로 (종료 시 적용)
+        self.pending_version = ""
         threading.Thread(target=self.loot_worker, daemon=True).start()
         self.root.after(3000, self.schedule_update_check)
         self.tick()
@@ -2102,14 +2107,15 @@ class App:
         if dflt:
             self.root.after(0, lambda: self._apply_remote_defaults(dflt))
         # ② 프로그램
-        if self.pending_update:
-            return
         try:
             info = updater.check(REPO, VERSION)
         except Exception:
             return
         if not info:
             return
+        if self.pending_update and updater.parse_ver(info["version"]) <= updater.parse_ver(self.pending_version):
+            return                                   # 받아 둔 게 이미 최신
+        self.pending_update = None                    # 받아 둔 것보다 더 새 버전 → 다시 받기
         self.update_info = info
         if not (auto and updater.can_self_update()):
             self.root.after(0, self._show_update)
@@ -2141,17 +2147,25 @@ class App:
         self.notice(f"시세표 자동 갱신 ({ver}) · 새 아이템 {added} · 가격 변경 {updated}")
 
     def _auto_ready(self, new):
-        """새 버전을 받아 둠. 사냥 중이 아니면 바로 재시작해서 적용, 사냥 중이면 끌 때 적용"""
+        """새 버전을 받아 둠 → 전투 중이 아닐 때 바로 재시작해서 적용 (사냥 중이면 다시 켜진 뒤 이어서 진행)"""
         self.pending_update = new
-        v = self.update_info["version"]
-        hunting = any(s.running for s in self.sessions)
-        if not hunting:
-            self.notice(f"v{v} 업데이트 적용 중… 잠시 후 다시 켜져요", ms=0)
-            self.root.after(2500, lambda: self._finish_update(new))
-        else:
-            self.bt_update.config(text=f"⬆ v{v} 지금 재시작")
-            self.bt_update.pack(side="right", padx=(0, 3), after=self.bt_check)
-            self.notice(f"v{v} 준비됨 · 프로그램을 끌 때 자동 적용", ms=0)
+        self.pending_version = self.update_info["version"]
+        v = self.pending_version
+        self.bt_update.config(text=f"⬆ v{v} 지금 재시작")
+        self.bt_update.pack(side="right", padx=(0, 3), after=self.bt_check)
+        self._wait_safe_update(new, v)
+
+    def _wait_safe_update(self, new, v):
+        if self.pending_update != new:
+            return
+        now = time.monotonic()
+        busy = any(s.battle_active or (s.last_done and now - s.last_done < 15) for s in self.sessions)
+        if busy:                                       # 전투 중·전리품 인식 중에는 기다렸다가
+            self.notice(f"v{v} 준비됨 · 전투가 끝나면 자동으로 적용돼요", ms=0)
+            self.root.after(3000, lambda: self._wait_safe_update(new, v))
+            return
+        self.notice(f"v{v} 업데이트 적용 중… 잠시 후 다시 켜져요", ms=0)
+        self.root.after(2000, lambda: self._finish_update(new))
 
     def _show_update(self):
         v = self.update_info["version"]
@@ -2180,10 +2194,12 @@ class App:
         self.start_update()
 
     def start_update(self):
-        if self.pending_update:              # 이미 받아 둔 게 있으면 바로 재시작
-            self._finish_update(self.pending_update)
-            return
         info = self.update_info
+        if self.pending_update and os.path.exists(self.pending_update) and (
+                not info or updater.parse_ver(self.pending_version) >= updater.parse_ver(info["version"])):
+            self._finish_update(self.pending_update)   # 받아 둔 게 최신이면 바로 재시작
+            return
+        self.pending_update = None
         if not info:
             return
         notes = info["notes"][:600] or "(변경 내용 없음)"
@@ -2212,7 +2228,7 @@ class App:
         threading.Thread(target=work, daemon=True).start()
 
     def _finish_update(self, new):
-        self.autosave(reschedule=False)
+        self.autosave(reschedule=False, resume=True)
         self.save_settings()
         updater.apply_and_restart(new)
         self.root.destroy()
@@ -2772,9 +2788,9 @@ class App:
         except OSError:
             pass
 
-    def autosave(self, reschedule=True):
+    def autosave(self, reschedule=True, resume=False):
         try:
-            save_json(P_SESSION, {"current": self.cur, "recent": self.recent,
+            save_json(P_SESSION, {"current": self.cur, "recent": self.recent, "resume_after_update": resume,
                                   "sessions": [s.to_dict() for s in self.sessions]})
         except OSError:
             pass
