@@ -235,9 +235,9 @@
   });
   if (REPO){
     document.getElementById("gh").href = `https://github.com/${REPO}`;
-    fetch(`https://api.github.com/repos/${REPO}/releases?per_page=30`).then(r => r.json()).then(list => {
+    fetch(`https://api.github.com/repos/${REPO}/releases?per_page=100`).then(r => r.json()).then(list => {
       if (!Array.isArray(list)) throw 0;
-      list = list.filter(r => isNew(r.tag_name)).slice(0, 6);
+      list = list.filter(r => isNew(r.tag_name)).sort((a, b) => new Date(b.published_at) - new Date(a.published_at)).slice(0, 6);
       if (!list.length) throw 0;
       LATEST_TAG = list[0].tag_name;
       const latest = list[0], asset = (latest.assets||[]).find(a => a.name.endsWith(".zip")) || (latest.assets||[]).find(a => a.name.endsWith(".exe"));

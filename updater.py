@@ -8,7 +8,7 @@ import subprocess
 import sys
 import urllib.request
 
-API = "https://api.github.com/repos/{}/releases?per_page=30"
+API = "https://api.github.com/repos/{}/releases?per_page=100&page={}"
 UA = {"User-Agent": "GersangHunt-Updater", "Accept": "application/vnd.github+json"}
 
 
@@ -23,9 +23,16 @@ def check(repo, current, timeout=8):
     """새 버전이 있으면 dict, 없으면 None. 네트워크 오류는 예외"""
     if not repo:
         return None
-    req = urllib.request.Request(API.format(repo), headers=UA)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        rels = json.load(r)
+    rels = []
+    for page in (1, 2, 3):                       # 릴리스 목록 순서가 버전·날짜 순이 아니라서 전부 받아서 고름
+        req = urllib.request.Request(API.format(repo, page), headers=UA)
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            got = json.load(r)
+        if not isinstance(got, list) or not got:
+            break
+        rels += got
+        if len(got) < 100:
+            break
     rels = [d for d in rels if isinstance(d, dict) and not d.get("draft") and not d.get("prerelease")
             and any(a["name"].lower().endswith(".exe") for a in d.get("assets", []))]
     if not rels:
