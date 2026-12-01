@@ -312,7 +312,7 @@ class App:
             self.settings.pop("size", None)
             self.settings["size_reset_340"] = True
         size = self.settings.get("size")
-        self.root.minsize(560, 170)
+        self.root.minsize(560, 195)
         if size:
             self.root.geometry(f"{size[0]}x{size[1]}+{pos[0]}+{pos[1]}")
         else:
@@ -478,12 +478,10 @@ class App:
         # 하단 버튼 바
         bar = tk.Frame(self.root, bg=BG)               # 버튼 한 줄 (창을 줄여도 잘리지 않게 맨 아래 먼저 배치)
         bar.pack(side="bottom", fill="x", padx=4, pady=(0, 4))
-        # 왼쪽부터: 전투감지 · 전리품인식 · 전리품 획득 목록 · 창 위치 고정 · 달력
+        # 왼쪽부터: 전투감지 · 전리품인식 · 전리품 획득 목록
         self.lamp_det = self._lamp(bar, "전투감지", self.toggle_detect)       # 켜짐 초록불 / 꺼짐 빨간불 (눌러서 켜기·끄기)
         self.lamp_ocr = self._lamp(bar, "전리품인식", self.toggle_ocr)
         self._btn(bar, "▤ 전리품 획득 목록", self.open_loot_list)
-        self._btn(bar, "⊞ 창 위치 고정", self.open_pos_window)
-        self._btn(bar, "▦ 달력", self.open_calendar)
         # 오른쪽부터: ✕ · 설정 · 업데이트 · 저장·초기화
         self._btn(bar, "✕", self.quit, side="right", fg=SUB)
         self._btn(bar, "⚙ 설정", self.open_menu, side="right")
@@ -497,6 +495,16 @@ class App:
         self.lb_notice = tk.Label(self.notice_row, text="", bg=BG, fg=GOLD, font=F(8))
         self.lb_notice.pack(side="left", padx=6)
         self._draggable(bar, self.notice_row, self.lb_notice)
+        # 윗줄 버튼: 왼쪽 클라 수 · 창 위치 고정 · 달력 / 오른쪽 맨 위에 표시 · 투명도·바탕색
+        topbar = tk.Frame(self.root, bg=BG)
+        topbar.pack(side="top", fill="x", padx=4, pady=(4, 0))
+        self.bt_clients = self._btn(topbar, f"클라 {len(self.sessions)}개 ▾", lambda: self.open_clients_menu(self.bt_clients))
+        self._btn(topbar, "⊞ 창 위치 고정", self.open_pos_window)
+        self._btn(topbar, "▦ 달력", self.open_calendar)
+        self.bt_top = self._btn(topbar, "", self.set_topmost, side="right")
+        self._paint_top_btn()
+        self.bt_opacity = self._btn(topbar, "◐ 투명도·바탕색 ▾", lambda: self.open_opacity_menu(self.bt_opacity), side="right")
+        self._draggable(topbar)
         outer.pack_forget()                               # 버튼 줄을 먼저 두고 나머지 공간을 칸들이 채우게
         outer.pack(fill="both", expand=True)
         self._outer = outer
@@ -641,27 +649,7 @@ class App:
 
     # ------------------------------------------------------------ 메뉴
     def _build_menu(self):
-        m = tk.Menu(self.root, tearoff=0)
-        self.var_top = tk.StringVar(value=self.settings.get("top_mode", "game"))
-        tp = tk.Menu(m, tearoff=0)
-        for val, label in (("game", "거상 창 위에서만 (인터넷·다른 창 열면 뒤로)"), ("always", "항상 맨 위"), ("off", "맨 위에 두지 않음")):
-            tp.add_radiobutton(label=label, value=val, variable=self.var_top, command=self.set_topmost)
-        m.add_cascade(label="맨 위에 표시", menu=tp)
-        op = tk.Menu(m, tearoff=0)
-        op.add_command(label="투명도", state="disabled")
-        for v in (1.0, 0.9, 0.8, 0.7, 0.6):
-            op.add_command(label=f"   {int(v * 100)}%", command=lambda v=v: self.set_opacity(v))
-        op.add_separator()
-        op.add_command(label="바탕색", state="disabled")
-        for name, b, pn, ch in THEMES:
-            op.add_command(label=f"   {name}", command=lambda b=b, pn=pn, ch=ch: self.set_theme(b, pn, ch))
-        op.add_command(label="   직접 고르기…", command=self.pick_theme)
-        m.add_cascade(label="투명도 · 바탕색", menu=op)
-        cl = tk.Menu(m, tearoff=0)
-        for n in (1, 2, 3):
-            cl.add_command(label=f"{n}개", command=lambda n=n: self.set_clients(n))
-        m.add_cascade(label="클라 수", menu=cl)
-        m.add_separator()
+        m = tk.Menu(self.root, tearoff=0)        # 맨 위 표시·투명도·바탕색·클라 수는 윗줄 버튼으로 옮김
         m.add_command(label="시세표 열기 (prices.csv)", command=lambda: self._open(P_PRICES))
         m.add_command(label="시세표 다시 읽기", command=self.reload_prices)
         m.add_command(label=f"시세 기준일 {self.settings.get('seed_version', SEED_VERSION)} (아이템 {len(self.db.items):,}개)",
@@ -907,9 +895,38 @@ class App:
             messagebox.showerror(APP_NAME, str(ex), parent=self.root)
 
     def set_topmost(self):
-        self.settings["top_mode"] = self.var_top.get()
+        self.settings["top_mode"] = "off" if self.settings.get("top_mode", "game") != "off" else "game"
         self.save_settings()
+        self._paint_top_btn()
         self.apply_top()
+
+    def _paint_top_btn(self):
+        on = self.settings.get("top_mode", "game") != "off"
+        self.bt_top.config(text=("☑ 맨 위에 표시" if on else "☐ 맨 위에 표시"), fg=(TEXT if on else SUB))
+
+    def _popup_under(self, widget, menu):
+        menu.tk_popup(widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height())
+
+    def open_opacity_menu(self, widget):
+        op = tk.Menu(self.root, tearoff=0)
+        op.add_command(label="투명도", state="disabled")
+        cur = float(self.settings.get("opacity", 1.0))
+        for v in (1.0, 0.9, 0.8, 0.7, 0.6):
+            op.add_command(label=("   ● " if abs(cur - v) < .01 else "   ○ ") + f"{int(v * 100)}%",
+                           command=lambda v=v: self.set_opacity(v))
+        op.add_separator()
+        op.add_command(label="바탕색", state="disabled")
+        for name, b, pn, ch in THEMES:
+            op.add_command(label=f"   {name}", command=lambda b=b, pn=pn, ch=ch: self.set_theme(b, pn, ch))
+        op.add_command(label="   직접 고르기…", command=self.pick_theme)
+        self._popup_under(widget, op)
+
+    def open_clients_menu(self, widget):
+        cl = tk.Menu(self.root, tearoff=0)
+        for n in (1, 2, 3):
+            cl.add_command(label=("● " if n == len(self.sessions) else "○ ") + f"{n}개",
+                           command=lambda n=n: (self.set_clients(n), self.bt_clients.config(text=f"클라 {n}개 ▾")))
+        self._popup_under(widget, cl)
 
     def apply_top(self):
         """맨 위 표시: 'game' 이면 거상 창(또는 이 프로그램)이 앞에 있을 때만 맨 위, 다른 창이 앞이면 뒤로"""
