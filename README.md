@@ -3,7 +3,8 @@
 거상 반자사용 사냥 측정 오버레이 (Windows). 사냥 경과 시간 · 완료 전투 · 평균 전투 시간 · 누적 수익(상재/육의전) · 획득 전리품.
 
 - 다운로드 사이트: `https://<GitHub아이디>.github.io/<저장소이름>/` (docs/index.html)
-- 최신 exe: Releases → `GersangHunt.exe`
+- 최신 버전: Releases → `GersangHunt.zip` (폴더째, 새로 받는 사람용) / `GersangHunt.exe` (자동 업데이트용)
+- 프로그램이 만드는 파일은 exe 옆 `GersangHunt_data` 폴더 하나에 모임
 
 ## 업데이트 종류
 사용자는 아무것도 안 해도 됨. 프로그램이 켤 때 + 1시간마다 저장소를 확인해서 알아서 반영함.

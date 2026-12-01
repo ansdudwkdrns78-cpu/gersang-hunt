@@ -43,10 +43,12 @@ def can_self_update():
     return os.name == "nt" and getattr(sys, "frozen", False)
 
 
-def download(info, progress=None):
-    """exe 옆에 .update.exe 로 받기. 해시 불일치 시 삭제하고 예외"""
+def download(info, progress=None, workdir=None):
+    """workdir(기본: exe 옆 GersangHunt_data)에 .update.exe 로 받기. 해시 불일치 시 삭제하고 예외"""
     exe = sys.executable
-    new = os.path.splitext(exe)[0] + ".update.exe"
+    workdir = workdir or os.path.join(os.path.dirname(exe), "GersangHunt_data")
+    os.makedirs(workdir, exist_ok=True)
+    new = os.path.join(workdir, os.path.splitext(os.path.basename(exe))[0] + ".update.exe")
     h = hashlib.sha256()
     req = urllib.request.Request(info["url"], headers={"User-Agent": UA["User-Agent"]})
     with urllib.request.urlopen(req, timeout=30) as r, open(new, "wb") as f:
@@ -100,7 +102,7 @@ def apply_and_restart(new, restart=True):
     """이 프로세스가 끝나길 기다렸다가 exe 교체(restart=True 면 재실행)하는 배치 실행. 호출 후 앱은 바로 종료할 것"""
     exe = sys.executable
     pid = os.getpid()
-    bat = os.path.join(os.path.dirname(exe), "_gersang_update.bat")
+    bat = os.path.join(os.path.dirname(new), "_gersang_update.bat")   # 데이터 폴더 안에서 실행 후 스스로 삭제
     script = (
         "@echo off\r\n"
         ":wait\r\n"

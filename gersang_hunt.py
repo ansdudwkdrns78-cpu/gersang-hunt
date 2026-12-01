@@ -47,14 +47,43 @@ if getattr(sys, "frozen", False):
 else:
     BASE = os.path.dirname(os.path.abspath(__file__))
 
-P_SETTINGS = os.path.join(BASE, "settings.json")
-P_SESSION = os.path.join(BASE, "session.json")
-P_PRICES = os.path.join(BASE, "prices.csv")
-P_LOG = os.path.join(BASE, "hunt_log.csv")
-P_OCRLOG = os.path.join(BASE, "ocr_log")          # 전리품 인식 기록(디버그) 폴더
+# 프로그램이 만드는 파일은 전부 exe 옆의 'GersangHunt_data' 폴더 하나에 모음 (다운로드 폴더가 지저분해지지 않게)
+DATA = os.path.join(BASE, "GersangHunt_data")
+os.makedirs(DATA, exist_ok=True)
+
+P_SETTINGS = os.path.join(DATA, "settings.json")
+P_SESSION = os.path.join(DATA, "session.json")
+P_PRICES = os.path.join(DATA, "prices.csv")
+P_LOG = os.path.join(DATA, "hunt_log.csv")
+P_OCRLOG = os.path.join(DATA, "ocr_log")          # 전리품 인식 기록(디버그) 폴더
 P_DEFAULTS = os.path.join(getattr(sys, "_MEIPASS", BASE), "defaults.json")   # 배포용 기본 영역 (exe에 포함)
-P_DEFAULTS_EXPORT = os.path.join(BASE, "defaults.json") if getattr(sys, "frozen", False) else \
-    os.path.join(BASE, "defaults_export.json")
+P_DEFAULTS_EXPORT = os.path.join(DATA, "defaults.json") if getattr(sys, "frozen", False) else \
+    os.path.join(DATA, "defaults_export.json")
+
+
+def migrate_old_files():
+    """예전 버전이 exe 옆에 흩어 만든 파일을 GersangHunt_data 폴더로 옮김 (exe로 실행할 때만)"""
+    if not getattr(sys, "frozen", False):
+        return
+    import glob
+    import shutil
+    names = ["settings.json", "session.json", "prices.csv", "hunt_log.csv", "defaults.json", "ocr_log"]
+    paths = [os.path.join(BASE, n) for n in names] + glob.glob(os.path.join(BASE, "인식기록_*.zip"))
+    for src in paths:
+        if not os.path.exists(src):
+            continue
+        dst = os.path.join(DATA, os.path.basename(src))
+        try:
+            if os.path.exists(dst):
+                continue                      # 이미 옮긴 게 있으면 그대로 둠
+            shutil.move(src, dst)
+        except OSError:
+            pass
+    for junk in glob.glob(os.path.join(BASE, "*.update.exe")) + glob.glob(os.path.join(BASE, "_gersang_update.bat")):
+        try:
+            os.remove(junk)
+        except OSError:
+            pass
 
 DEFAULT_SETTINGS = {
     "hotkeys": {"client": "F7"},     # 시작(F8)·전투(F9)는 v2.9.0, 전리품 추가(F10)는 v3.0.0에서 삭제
@@ -498,6 +527,7 @@ class App:
         m.add_command(label=f"시세 기준일 {self.settings.get('seed_version', SEED_VERSION)} (아이템 {len(self.db.items):,}개)",
                       state="disabled")
         m.add_command(label="사냥 기록 열기 (hunt_log.csv)", command=lambda: self._open(P_LOG))
+        m.add_command(label="프로그램 데이터 폴더 열기", command=lambda: self._open(DATA))
         m.add_command(label="전투 감지 설정", command=self.open_detect_settings)
         m.add_command(label="전리품 인식 설정", command=self.open_ocr_settings)
         m.add_command(label="현재 영역을 기본값 파일로 저장 (배포용)", command=self.export_defaults)
@@ -693,7 +723,7 @@ class App:
                             f"\n\n{P_DEFAULTS_EXPORT}\n\n이 파일을 저장소의 defaults.json 으로 올리면 모든 사용자의 "
                             "처음 영역이 이 값으로 정해져요. (각자 영역 지정으로 바꿀 수 있음)", parent=self.root)
         try:
-            os.startfile(os.path.dirname(P_DEFAULTS_EXPORT))
+            os.startfile(DATA)
         except Exception:
             pass
 
@@ -1093,7 +1123,7 @@ class App:
         if not os.path.isdir(P_OCRLOG):
             messagebox.showinfo(APP_NAME, "아직 기록이 없어요. '인식 기록 남기기'를 켜고 사냥을 해 주세요.", parent=self.ocr_win)
             return
-        out = os.path.join(BASE, time.strftime("인식기록_%Y%m%d_%H%M.zip"))
+        out = os.path.join(DATA, time.strftime("인식기록_%Y%m%d_%H%M.zip"))
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
             for f in sorted(os.listdir(P_OCRLOG))[-3:]:
                 if f.endswith(".txt"):
@@ -1110,7 +1140,7 @@ class App:
             z.writestr("설정.json", __import__("json").dumps(info, ensure_ascii=False, indent=2))
         messagebox.showinfo(APP_NAME, f"보내기용 파일을 만들었어요.\n{out}\n\n이 파일을 Claude에게 보내주세요.", parent=self.ocr_win)
         try:
-            os.startfile(BASE)
+            os.startfile(DATA)
         except Exception:
             pass
 
@@ -2053,5 +2083,6 @@ def ensure_files():
 
 if __name__ == "__main__":
     set_dpi_aware()
+    migrate_old_files()
     ensure_files()
     App().run()

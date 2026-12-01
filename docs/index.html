@@ -83,7 +83,7 @@
       <p class="lead">게임 옆에 띄워두면 전투 시작·종료와 아이템 획득을 화면에서 읽어서
         상재·육의전 수익을 나눠 계산해 줍니다. 한 번만 받으면 새 버전과 시세표는 프로그램이 알아서 업데이트해요.</p>
       <a class="dl" id="dl" href="#">⬇ 무료 다운로드 <span id="dlver"></span></a>
-      <div class="meta">Windows 10 / 11 · 설치 없이 exe 하나 · <span id="relinfo">최신 버전 확인 중…</span></div>
+      <div class="meta">Windows 10 / 11 · 설치 없이 압축만 풀면 끝 · <span id="relinfo">최신 버전 확인 중…</span></div>
     </div>
 
     <div class="mock" aria-label="프로그램 화면 예시">
@@ -146,9 +146,9 @@
   <div class="wrap">
     <h2>처음 사용하기</h2>
     <ol class="steps">
-      <li><b>다운로드한 GersangHunt.exe를 원하는 폴더에 두고 실행</b><br>
+      <li><b>GersangHunt.zip을 받아 원하는 곳에 압축을 풀고, GersangHunt 폴더 안의 GersangHunt.exe 실행</b><br>
         “Windows의 PC 보호” 창이 뜨면 <b>추가 정보 → 실행</b>을 누르세요. (서명되지 않은 개인 제작 프로그램이라 뜨는 경고예요)
-        설정·시세표·기록 파일은 exe와 같은 폴더에 만들어집니다.</li>
+        설정·시세표·기록은 모두 폴더 안의 GersangHunt_data 에 모여요.</li>
       <li><b>전투 감지 설정</b> — 하단 <b>전투감지</b> 옆 ⚙ →
         ① 전투 때만 바뀌는 화면 부분 드래그 ② 전투 중에 <b>전투 화면 저장</b> ③ 필드에서 <b>필드 화면 저장</b>.
         “현재 판정”이 전투/필드로 맞게 바뀌면 끝.</li>
@@ -198,11 +198,11 @@
   const REPO = detectRepo();
   const esc = s => s.replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
   if (REPO){
-    document.getElementById("dl").href = `https://github.com/${REPO}/releases/latest/download/GersangHunt.exe`;
+    document.getElementById("dl").href = `https://github.com/${REPO}/releases/latest/download/GersangHunt.zip`;
     document.getElementById("gh").href = `https://github.com/${REPO}`;
     fetch(`https://api.github.com/repos/${REPO}/releases?per_page=6`).then(r => r.json()).then(list => {
       if (!Array.isArray(list) || !list.length) throw 0;
-      const latest = list[0], asset = (latest.assets||[]).find(a => a.name.endsWith(".exe"));
+      const latest = list[0], asset = (latest.assets||[]).find(a => a.name.endsWith(".zip")) || (latest.assets||[]).find(a => a.name.endsWith(".exe"));
       document.getElementById("dlver").textContent = latest.tag_name;
       document.getElementById("relinfo").innerHTML =
         `<b>${esc(latest.tag_name)}</b> · ${new Date(latest.published_at).toLocaleDateString("ko-KR")}` +

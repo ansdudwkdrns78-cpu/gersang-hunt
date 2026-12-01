@@ -2,14 +2,19 @@
 ====================================
 
 ■ 설치 (처음 한 번)
-1. python.org 에서 Python 3.10 이상 설치 (설치 화면에서 "Add python.exe to PATH" 체크)
-2. 사이트에서 GersangHunt.exe 를 받거나, 이 폴더의 build_exe.bat 더블클릭 → dist\GersangHunt.exe 생성
-   (exe 없이 바로 써보려면 run_without_build.bat)
-3. GersangHunt.exe 는 원하는 폴더로 옮겨도 됨. 같은 폴더에 아래 파일이 자동 생성됨
-   - prices.csv   : 아이템 단가표 (엑셀로 열어 수정 가능)
-   - settings.json: 단축키·투명도·창 위치
-   - session.json : 진행 중 기록 (15초마다 자동 저장, 다시 켜면 이어짐)
-   - hunt_log.csv : [저장·초기화] 할 때마다 한 줄씩 쌓이는 사냥 기록
+1. 사이트에서 GersangHunt.zip 을 받아 원하는 곳(예: 바탕화면, D:\게임)에 압축 풀기
+2. GersangHunt 폴더 안의 GersangHunt.exe 실행
+   (처음 실행 때 'Windows의 PC 보호' 창이 뜨면 추가 정보 → 실행)
+3. 프로그램이 만드는 파일은 전부 같은 폴더의 GersangHunt_data 안에 모임
+   - settings.json : 단축키·투명도·창 위치·크기·지정한 영역
+   - session.json  : 진행 중 기록 (15초마다 자동 저장, 다시 켜면 이어짐)
+   - prices.csv    : 아이템 단가표 (엑셀로 열어 수정 가능)
+   - hunt_log.csv  : [저장·초기화] 할 때마다 한 줄씩 쌓이는 사냥 기록
+   - ocr_log       : 전리품 인식 기록 (켰을 때만)
+   메뉴(≡) → '프로그램 데이터 폴더 열기' 로 바로 열 수 있음
+ · 예전 버전을 다운로드 폴더에서 쓰던 경우: 새 버전이 처음 켜질 때 흩어진 파일을
+   GersangHunt_data 로 자동으로 옮김
+ · 업데이트는 자동 (exe만 교체되고 GersangHunt_data 는 그대로)
 
 ■ 화면
  좌상  사냥 경과 시간 (전투 / 비전투 분리)
