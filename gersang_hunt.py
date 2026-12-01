@@ -473,16 +473,18 @@ class App:
         # 하단 버튼 바
         bar = tk.Frame(self.root, bg=BG)               # 버튼 한 줄 (창을 줄여도 잘리지 않게 맨 아래 먼저 배치)
         bar.pack(side="bottom", fill="x", padx=4, pady=(0, 4))
-        self._btn(bar, "▤ 전리품 획득 목록", self.open_loot_list)
-        self._btn(bar, "↺ 저장·초기화", self.reset_session)
+        # 왼쪽부터: 전투감지 · 전리품인식 · 전리품 획득 목록 · 창 위치 고정 · 달력
         self.lamp_det = self._lamp(bar, "전투감지", self.toggle_detect)       # 켜짐 초록불 / 꺼짐 빨간불 (눌러서 켜기·끄기)
         self.lamp_ocr = self._lamp(bar, "전리품인식", self.toggle_ocr)
+        self._btn(bar, "▤ 전리품 획득 목록", self.open_loot_list)
         self._btn(bar, "⊞ 창 위치 고정", self.open_pos_window)
         self._btn(bar, "▦ 달력", self.open_calendar)
+        # 오른쪽부터: ✕ · 업데이트 · 저장·초기화 · 설정
         self._btn(bar, "✕", self.quit, side="right", fg=SUB)
-        self._btn(bar, "⚙ 설정", self.open_menu, side="right")      # 전투 감지·전리품 인식 설정도 여기 안에
-        self._btn(bar, "⟳ 업데이트", self.check_update_now, side="right", fg=GOLD)
+        self.bt_check = self._btn(bar, "⟳ 업데이트", self.check_update_now, side="right", fg=GOLD)
         self.bt_update = self._btn(bar, "", self.start_update, side="right", fg=BG)
+        self._btn(bar, "↺ 저장·초기화", self.reset_session, side="right")
+        self._btn(bar, "⚙ 설정", self.open_menu, side="right")
         self.bt_update.config(bg=GOLD)
         self.bt_update.bind("<Leave>", lambda e: self.bt_update.config(bg=GOLD))
         self.bt_update.pack_forget()
@@ -2148,13 +2150,13 @@ class App:
             self.root.after(2500, lambda: self._finish_update(new))
         else:
             self.bt_update.config(text=f"⬆ v{v} 지금 재시작")
-            self.bt_update.pack(side="right", padx=(0, 3))
+            self.bt_update.pack(side="right", padx=(0, 3), after=self.bt_check)
             self.notice(f"v{v} 준비됨 · 프로그램을 끌 때 자동 적용", ms=0)
 
     def _show_update(self):
         v = self.update_info["version"]
         self.bt_update.config(text=f"⬆ v{v} 업데이트")
-        self.bt_update.pack(side="right", padx=(0, 3))
+        self.bt_update.pack(side="right", padx=(0, 3), after=self.bt_check)
 
     def check_update_now(self):
         if not REPO:
