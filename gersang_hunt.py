@@ -57,14 +57,14 @@ P_DEFAULTS_EXPORT = os.path.join(BASE, "defaults.json") if getattr(sys, "frozen"
     os.path.join(BASE, "defaults_export.json")
 
 DEFAULT_SETTINGS = {
-    "hotkeys": {"run": "F8", "battle": "F9", "loot": "F10", "client": "F7"},
+    "hotkeys": {"loot": "F10", "client": "F7"},     # 시작(F8)·전투(F9) 단축키는 v2.9.0에서 삭제 (자동 감지로 대체)
     "clients": 2,
     "opacity": 0.95,
     "topmost": True,
     "pos": None,
     "detect": {
         "enabled": True,
-        "idle_minutes": 5,     # 전투 없이 이 시간이 지나면 사냥 자동 종료 (0 = 끔)
+        "idle_minutes": 1,     # 전투 없이 이 시간(분)이 지나면 사냥 자동 일시정지 (0 = 끔)
         "max_diff": 45,        # 전투/필드 어느 쪽과도 이보다 다르면 '판정 불가'
         "single_th": 20,       # 한쪽 화면만 저장했을 때 같은 화면으로 볼 차이
         "confirm": 3,          # 연속 몇 번(0.4초 간격) 같아야 확정할지
@@ -158,8 +158,15 @@ class App:
     def __init__(self):
         self.settings = dict(DEFAULT_SETTINGS)
         self.settings.update(load_json(P_SETTINGS, {}))
-        self.settings["hotkeys"] = {**DEFAULT_SETTINGS["hotkeys"], **self.settings.get("hotkeys", {})}
+        hk = {**DEFAULT_SETTINGS["hotkeys"], **self.settings.get("hotkeys", {})}
+        for k in ("run", "battle"):          # 예전 설정에 남아 있어도 등록하지 않음 (게임에서 F8·F9 그대로 사용)
+            hk.pop(k, None)
+        self.settings["hotkeys"] = hk
         self.settings["detect"] = {**DEFAULT_SETTINGS["detect"], **self.settings.get("detect", {})}
+        if not self.settings.get("idle_migrated"):          # 예전 기본값 5분 → 1분
+            if self.settings["detect"].get("idle_minutes") == 5:
+                self.settings["detect"]["idle_minutes"] = 1
+            self.settings["idle_migrated"] = True
         self.settings["loot_ocr"] = {**DEFAULT_SETTINGS["loot_ocr"], **self.settings.get("loot_ocr", {})}
         if self.settings["loot_ocr"].get("scale", 3) < 3:     # 예전 기본값(2배) → 3배
             self.settings["loot_ocr"]["scale"] = 3
@@ -329,7 +336,7 @@ class App:
         tk.Label(split, text="·", bg=PANEL, fg=DIM, font=F(9)).pack(side="left", padx=4)
         self.lb_yuk.pack(side="left")
         self._draggable(split, self.lb_sang, self.lb_yuk)
-        self.lb_profit_sub = tk.Label(pbody, text=" ", bg=PANEL, fg=DIM, font=F(8))
+        self.lb_profit_sub = tk.Label(pbody, text=" ", bg=PANEL, fg=RED, font=F(9, True))
         self.lb_profit_sub.pack(pady=(0, 4))
         self._draggable(row, ico)
 
@@ -361,13 +368,12 @@ class App:
         bar = tk.Frame(self.root, bg=BG)
         bar.pack(fill="x", padx=4, pady=(0, 2))
         hk = self.settings["hotkeys"]
-        self.bt_run = self._btn(bar, f"▶ 시작 {hk['run']}", self.toggle_run)
-        self.bt_battle = self._btn(bar, f"⚔ 전투 {hk['battle']}", self.toggle_battle)
         self._btn(bar, f"＋ 전리품 {hk['loot']}", self.open_add_loot)
         self._btn(bar, "▤ 목록", self.open_loot_list)
         self._btn(bar, "↺ 저장·초기화", self.reset_session)
         self._btn(bar, "✕", self.quit, side="right", fg=SUB)
         self._btn(bar, "≡", lambda: self.menu.tk_popup(*self.root.winfo_pointerxy()), side="right", fg=SUB)
+        self._btn(bar, "⟳ 업데이트", self.check_update_now, side="right", fg=GOLD)
         bar2 = tk.Frame(self.root, bg=BG)
         bar2.pack(fill="x", padx=4, pady=(0, 4))
         self.bt_auto = self._btn(bar2, "◉ 전투감지", self.toggle_detect)
@@ -517,13 +523,11 @@ class App:
     def show_help(self):
         hk = self.settings["hotkeys"]
         messagebox.showinfo(APP_NAME, (
-            f"{hk['run']}  사냥 시작 / 일시정지\n"
-            f"{hk['battle']}  전투 시작 → 한 번 더 누르면 전투 완료(+1회)\n"
             f"{hk['loot']}  전리품 추가 창\n"
             f"{hk['client']}  클라 전환 (배지 클릭도 가능)\n\n"
             "· 자동감지 ON: 전투 화면이 보이면 전투 시작, 필드로 돌아오면 완료 전투 +1\n"
-            "  첫 전투 때 사냥이 자동 시작되고, 전투 없이 설정 시간이 지나면\n"
-            "  마지막 전투가 끝난 시각으로 사냥이 자동 종료돼요 (⚙ 감지설정)\n"
+            "  첫 전투 때 사냥이 자동 시작되고, 전투 없이 1분이 지나면\n"
+            "  마지막 전투가 끝난 시각으로 사냥이 자동 일시정지돼요 (⚙ 감지설정에서 시간 변경)\n"
             "· 완료 전투 칸 우클릭: ±1 보정, 진행 중 전투 취소\n"
             "· 전리품 칩 클릭 +1, 우클릭 -1/삭제/단가 수정\n"
             "· 창 아무 곳이나 끌어서 이동, 우클릭 메뉴\n"
@@ -566,11 +570,7 @@ class App:
         try:
             while True:
                 a = self.hk_q.get_nowait()
-                if a == "run":
-                    self.toggle_run()
-                elif a == "battle":
-                    self.toggle_battle()
-                elif a == "loot":
+                if a == "loot":
                     self.open_add_loot()
                 elif a == "client":
                     self.next_client()
@@ -724,6 +724,7 @@ class App:
         dc = self.settings["detect"]
         try:
             for i, sess in enumerate(self.sessions):
+                self.check_idle(sess)                # 감지 설정 여부와 관계없이 항상 검사
                 det = self.get_detector(i)
                 if not (dc["enabled"] and det.ready()):
                     continue
@@ -736,13 +737,21 @@ class App:
                         sess.battle_start()          # 사냥이 멈춰 있으면 자동 시작
                     elif new == "field" and prev == "battle":
                         sess.battle_end()            # 완료 전투 +1
-                idle = dc.get("idle_minutes") or 0
-                if idle and sess.running and sess.idle_seconds() > idle * 60:
-                    sess.pause(at=sess.last_battle_end)  # 마지막 전투 끝난 시각으로 사냥 종료
             self.refresh_detect_status()
         except Exception as ex:  # 감지 오류로 프로그램이 멈추지 않도록
             print("detect error:", ex)
         self.root.after(400, self.detect_loop)
+
+    def check_idle(self, sess):
+        """전투가 아닌 상태로 idle_minutes(기본 1분)가 지나면 사냥 일시정지.
+        멈춘 시각은 마지막 전투가 끝난 시각(전투가 없었으면 사냥 시작 시각)으로 되돌려서 기다린 시간은 빠짐"""
+        try:
+            idle = float(self.settings["detect"].get("idle_minutes") or 0)
+        except (TypeError, ValueError):
+            idle = 1.0
+        if idle > 0 and sess.running and not sess.battle_active and sess.idle_seconds() > idle * 60:
+            sess.pause(at=sess.last_battle_end)
+            self.notice(f"[{sess.name}] 전투 없이 {idle:g}분 지나 사냥 일시정지")
 
     def select_region(self, done, msg="전투 중에만 바뀌는 부분을 드래그하세요  (Esc 취소)"):
         """화면 전체를 어둡게 덮고 드래그로 영역 선택 → done((x,y,w,h)) / 취소 시 done(None)"""
@@ -880,7 +889,7 @@ class App:
         tk.Label(opt, text="전투 없이", bg=BG, fg=TEXT, font=F(9)).pack(side="left")
         v_idle = tk.StringVar(value=str(dc["idle_minutes"]))
         tk.Spinbox(opt, from_=0, to=60, width=4, textvariable=v_idle, font=F(9)).pack(side="left", padx=4)
-        tk.Label(opt, text="분 지나면 사냥 자동 종료 (0 = 끔)", bg=BG, fg=TEXT, font=F(9)).pack(side="left")
+        tk.Label(opt, text="분 지나면 사냥 자동 일시정지 (0 = 끔)", bg=BG, fg=TEXT, font=F(9)).pack(side="left")
         opt2 = tk.Frame(w, bg=BG)
         opt2.grid(row=10, column=0, columnspan=3, sticky="w", pady=(4, 0))
         tk.Label(opt2, text="판정 허용 차이", bg=BG, fg=TEXT, font=F(9)).pack(side="left")
@@ -1559,26 +1568,35 @@ class App:
             cur = s.battle_time() - getattr(s, "_battle_start_acc", 0)
             self.lb_battles_sub.config(text=f"전투 중 {cur:.0f}초", fg=RED)
         else:
-            if s.running and auto_ok and dc["idle_minutes"]:
+            if s.running and dc["idle_minutes"]:
                 left = dc["idle_minutes"] * 60 - s.idle_seconds()
-                self.lb_battles_sub.config(text=f"대기 (자동종료 {int(left // 60)}:{int(left % 60):02d})", fg=DIM)
+                left = max(0, left)
+                self.lb_battles_sub.config(text=f"대기 (일시정지까지 {int(left // 60)}:{int(left % 60):02d})", fg=DIM)
             else:
                 self.lb_battles_sub.config(text="대기" if s.running else "일시정지", fg=DIM)
         self.lb_avg.config(text=f"{s.avg_battle():.2f}")
         self.lb_avg_sub.config(text=f"최근 {s.last_battle:.2f}초" if s.battles else " ")
         self._update_profit_display(s)
-        sub = f"시간당 {fmt_money_short(s.per_hour(self.db))}"
-        if s.battles:
-            sub += f" · 100전투 {fmt_money_short(s.per_100(self.db))}"
-        self.lb_profit_sub.config(text=sub)
+        self.lb_profit_sub.config(text=self._per_hour_text(s))
 
         self.lb_badge.config(text=s.name)
         self.dot.itemconfig(self.dot_id, fill=RED if s.battle_active else (GREEN if s.running else DIM))
-        self.bt_run.config(text=("⏸ 정지 " if s.running else "▶ 시작 ") + self.settings["hotkeys"]["run"])
-        self.bt_battle.config(text=("■ 전투완료 " if s.battle_active else "⚔ 전투 ") + self.settings["hotkeys"]["battle"],
-                              fg=RED if s.battle_active else TEXT)
         self.render_chips()
         self.root.after(200, self.tick)
+
+    def _per_hour_text(self, s):
+        """시간당 예상수익: 1분마다만 다시 계산 (사냥 1분 전에는 '1분 후 계산')"""
+        st = getattr(self, "_ph", None)
+        now = time.monotonic()
+        key = (self.cur, id(s))
+        if st is None or st["key"] != key:
+            st = self._ph = {"key": key, "t": -1e9, "val": None}
+        if s.elapsed() < 60:
+            st["val"], st["t"] = None, -1e9
+            return "시간당 예상수익 · 1분 후 계산"
+        if now - st["t"] >= 60 or st["val"] is None:
+            st["val"], st["t"] = s.per_hour(self.db), now
+        return f"시간당 예상수익 {fmt_money_short(st['val'])}"
 
     def _update_profit_display(self, s):
         """누적수익: 전리품이 늘면 목표 금액까지 숫자가 차오르듯 올라가고, 늘어난 금액을 잠깐 표시"""
