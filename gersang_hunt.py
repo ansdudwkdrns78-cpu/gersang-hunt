@@ -57,7 +57,7 @@ P_DEFAULTS_EXPORT = os.path.join(BASE, "defaults.json") if getattr(sys, "frozen"
     os.path.join(BASE, "defaults_export.json")
 
 DEFAULT_SETTINGS = {
-    "hotkeys": {"loot": "F10", "client": "F7"},     # 시작(F8)·전투(F9) 단축키는 v2.9.0에서 삭제 (자동 감지로 대체)
+    "hotkeys": {"client": "F7"},     # 시작(F8)·전투(F9)는 v2.9.0, 전리품 추가(F10)는 v3.0.0에서 삭제
     "clients": 2,
     "opacity": 0.95,
     "topmost": True,
@@ -159,7 +159,7 @@ class App:
         self.settings = dict(DEFAULT_SETTINGS)
         self.settings.update(load_json(P_SETTINGS, {}))
         hk = {**DEFAULT_SETTINGS["hotkeys"], **self.settings.get("hotkeys", {})}
-        for k in ("run", "battle"):          # 예전 설정에 남아 있어도 등록하지 않음 (게임에서 F8·F9 그대로 사용)
+        for k in ("run", "battle", "loot"):  # 예전 설정에 남아 있어도 등록하지 않음 (게임에서 F8·F9·F10 그대로 사용)
             hk.pop(k, None)
         self.settings["hotkeys"] = hk
         self.settings["detect"] = {**DEFAULT_SETTINGS["detect"], **self.settings.get("detect", {})}
@@ -208,11 +208,13 @@ class App:
             self.root.attributes("-alpha", float(self.settings["opacity"]))
         except tk.TclError:
             pass
-        pos = self.settings.get("pos")
-        if pos:
-            self.root.geometry(f"+{pos[0]}+{pos[1]}")
+        pos = self.settings.get("pos") or [80, 80]
+        size = self.settings.get("size")
+        self.root.minsize(480, 250)
+        if size:
+            self.root.geometry(f"{size[0]}x{size[1]}+{pos[0]}+{pos[1]}")
         else:
-            self.root.geometry("+80+80")
+            self.root.geometry(f"+{pos[0]}+{pos[1]}")
 
         self._build()
         self._build_menu()
@@ -248,8 +250,8 @@ class App:
     def _panel(self, parent, title=None):
         f = tk.Frame(parent, bg=PANEL, highlightbackground=BORDER, highlightthickness=1)
         if title:
-            t = tk.Label(f, text=title, bg=PANEL, fg=SUB, font=F(9))
-            t.pack(side="top", pady=(3, 0))
+            t = tk.Label(f, text=title, bg=PANEL, fg=TEXT, font=F(10, True))   # 큰 제목: 굵게·흰색
+            t.pack(side="top", pady=(4, 0))
             self._draggable(t)
         self._draggable(f)
         return f
@@ -286,7 +288,7 @@ class App:
         self.lb_btime = self._kv(side, "전투")
         self.lb_ntime = self._kv(side, "비전투")
         self._draggable(row, self.lb_time, side)
-        self.lb_clock = tk.Label(body, text=" ", bg=PANEL, fg=DIM, font=F(8))
+        self.lb_clock = tk.Label(body, text=" ", bg=PANEL, fg=SUB, font=F(9))
         self.lb_clock.pack(pady=(0, 4))
         self._draggable(self.lb_clock)
 
@@ -300,12 +302,12 @@ class App:
         b1, self.lb_battles, u1 = self._bignum(p1)
         u1.config(text="회")
         b1.pack(expand=True, anchor="s")
-        self.lb_battles_sub = tk.Label(p1, text=" ", bg=PANEL, fg=DIM, font=F(8))
+        self.lb_battles_sub = tk.Label(p1, text=" ", bg=PANEL, fg=DIM, font=F(9))
         self.lb_battles_sub.pack(expand=True, anchor="n", pady=(0, 3))
         b2, self.lb_avg, u2 = self._bignum(p2)
         u2.config(text="초")
         b2.pack(expand=True, anchor="s")
-        self.lb_avg_sub = tk.Label(p2, text=" ", bg=PANEL, fg=DIM, font=F(8))
+        self.lb_avg_sub = tk.Label(p2, text=" ", bg=PANEL, fg=DIM, font=F(9))
         self.lb_avg_sub.pack(expand=True, anchor="n", pady=(0, 3))
         for w in (p1, self.lb_battles):
             w.bind("<Button-3>", self._battle_menu)
@@ -345,7 +347,7 @@ class App:
         p.grid(row=1, column=1, sticky="nsew", padx=(4, 0), pady=(4, 0))
         head = tk.Frame(p, bg=PANEL)
         head.pack(fill="x", pady=(3, 0))
-        tk.Label(head, text="획득 전리품 목록", bg=PANEL, fg=SUB, font=F(9)).pack(side="left", padx=(10, 0))
+        tk.Label(head, text="획득 전리품 목록", bg=PANEL, fg=TEXT, font=F(10, True)).pack(side="left", padx=(10, 0))
         self.lb_badge = tk.Label(head, text="클라 1", bg=BADGE, fg=TEXT, font=F(8, True),
                                  padx=7, pady=1, cursor="hand2")
         self.lb_badge.pack(side="right", padx=6)
@@ -354,45 +356,48 @@ class App:
         self.dot_id = self.dot.create_oval(1, 1, 9, 9, fill=DIM, outline="")
         self.dot.pack(side="right")
         self._draggable(head)
-        self.chips = tk.Frame(p, bg=PANEL)
+        self.chips = tk.Frame(p, bg=PANEL, height=40)
         self.chips.pack(fill="both", expand=True, padx=6, pady=(2, 5))
+        self.chips.bind("<Configure>", lambda e: self._layout_chips())
         self._draggable(self.chips)
+        self._chip_widgets = []
         self._chip_sig = None
 
-        outer.columnconfigure(0, minsize=262, uniform="col")   # 좌우 칸 폭도 같게
-        outer.columnconfigure(1, minsize=262, uniform="col")
+        outer.columnconfigure(0, minsize=262, uniform="col", weight=1)   # 좌우 칸 폭도 같게 (창을 늘리면 같이 늘어남)
+        outer.columnconfigure(1, minsize=262, uniform="col", weight=1)
         outer.rowconfigure(0, weight=1)
         outer.rowconfigure(1, weight=1)
 
         # 하단 버튼 바
-        bar = tk.Frame(self.root, bg=BG)
-        bar.pack(fill="x", padx=4, pady=(0, 2))
-        hk = self.settings["hotkeys"]
-        self._btn(bar, f"＋ 전리품 {hk['loot']}", self.open_add_loot)
-        self._btn(bar, "▤ 목록", self.open_loot_list)
+        bar = tk.Frame(self.root, bg=BG)               # 버튼 한 줄 (창을 줄여도 잘리지 않게 맨 아래 먼저 배치)
+        bar.pack(side="bottom", fill="x", padx=4, pady=(0, 4))
+        self._btn(bar, "▤ 전리품 획득 목록", self.open_loot_list)
         self._btn(bar, "↺ 저장·초기화", self.reset_session)
+        self.bt_auto = self._btn(bar, "◉ 전투감지", self.toggle_detect)
+        self._btn(bar, "⚙", self.open_detect_settings)
+        self.bt_ocr = self._btn(bar, "◉ 전리품인식", self.toggle_ocr)
+        self._btn(bar, "⚙ ", self.open_ocr_settings)
         self._btn(bar, "✕", self.quit, side="right", fg=SUB)
         self._btn(bar, "≡", lambda: self.menu.tk_popup(*self.root.winfo_pointerxy()), side="right", fg=SUB)
         self._btn(bar, "⟳ 업데이트", self.check_update_now, side="right", fg=GOLD)
-        bar2 = tk.Frame(self.root, bg=BG)
-        bar2.pack(fill="x", padx=4, pady=(0, 4))
-        self.bt_auto = self._btn(bar2, "◉ 전투감지", self.toggle_detect)
-        self._btn(bar2, "⚙", self.open_detect_settings)
-        self.bt_ocr = self._btn(bar2, "◉ 전리품인식", self.toggle_ocr)
-        self._btn(bar2, "⚙ ", self.open_ocr_settings)
-        self.lb_notice = tk.Label(bar2, text="", bg=BG, fg=GOLD, font=F(8))
-        self.lb_notice.pack(side="left", padx=(4, 0))
-        self.bt_update = self._btn(bar2, "", self.start_update, side="right", fg=BG)
+        self.bt_update = self._btn(bar, "", self.start_update, side="right", fg=BG)
         self.bt_update.config(bg=GOLD)
         self.bt_update.bind("<Leave>", lambda e: self.bt_update.config(bg=GOLD))
         self.bt_update.pack_forget()
-        self._draggable(bar, bar2)
+        self.notice_row = tk.Frame(self.root, bg=BG)     # 알림 줄: 알림이 있을 때만 보임
+        self.lb_notice = tk.Label(self.notice_row, text="", bg=BG, fg=GOLD, font=F(9))
+        self.lb_notice.pack(side="left", padx=6)
+        self._draggable(bar, self.notice_row, self.lb_notice)
+        outer.pack_forget()                               # 버튼 줄을 먼저 두고 나머지 공간을 칸들이 채우게
+        outer.pack(fill="both", expand=True)
+        self._outer = outer
+        self._add_resize_grips()
 
     def _kv(self, parent, key):
         r = tk.Frame(parent, bg=PANEL)
         r.pack(anchor="e")
-        tk.Label(r, text=key, bg=PANEL, fg=SUB, font=F(8, True), width=5, anchor="e").pack(side="left")
-        v = tk.Label(r, text="00:00:00", bg=PANEL, fg=TEXT, font=F(9, True))
+        tk.Label(r, text=key, bg=PANEL, fg=SUB, font=F(9, True), width=5, anchor="e").pack(side="left")
+        v = tk.Label(r, text="00:00:00", bg=PANEL, fg=TEXT, font=F(10, True))
         v.pack(side="left", padx=(4, 0))
         self._draggable(r)
         return v
@@ -428,6 +433,38 @@ class App:
                 self.root.after(10, self.root.deiconify)
         except Exception:
             pass
+
+    # ------------------------------------------------------------ 창 크기 조절 (테두리 없는 창이라 직접 구현)
+    def _add_resize_grips(self):
+        G = 6
+        specs = [  # (place 옵션, 커서, 조절 방향 dx, dy, 왼쪽 기준 여부)
+            (dict(relx=1.0, rely=0, relheight=1.0, anchor="ne", width=G), "sb_h_double_arrow", 1, 0, False),
+            (dict(x=0, rely=0, relheight=1.0, anchor="nw", width=G), "sb_h_double_arrow", -1, 0, True),
+            (dict(relx=0, rely=1.0, relwidth=1.0, anchor="sw", height=G), "sb_v_double_arrow", 0, 1, False),
+            (dict(relx=1.0, rely=1.0, anchor="se", width=14, height=14), "size_nw_se", 1, 1, False),
+            (dict(relx=0, rely=1.0, anchor="sw", width=14, height=14), "size_ne_sw", -1, 1, True),
+        ]
+        for opts, cur, dx, dy, left in specs:
+            g = tk.Frame(self.root, bg=BG, cursor=cur)
+            g.place(**opts)
+            g.lift()
+            g.bind("<ButtonPress-1>", lambda e: self._rz_start(e))
+            g.bind("<B1-Motion>", lambda e, dx=dx, dy=dy, left=left: self._rz_move(e, dx, dy, left))
+            g.bind("<ButtonRelease-1>", lambda e: self.save_settings())
+
+    def _rz_start(self, e):
+        r = self.root
+        self._rz = (e.x_root, e.y_root, r.winfo_x(), r.winfo_y(), r.winfo_width(), r.winfo_height())
+
+    def _rz_move(self, e, dx, dy, left):
+        x0, y0, wx, wy, ww, wh = self._rz
+        mw, mh = self.root.minsize()
+        w = max(mw, ww + (e.x_root - x0) * dx) if dx else ww
+        h = max(mh, wh + (e.y_root - y0) * dy) if dy else wh
+        x = wx + (ww - w) if left else wx
+        self.root.geometry(f"{w}x{h}+{x}+{wy}")
+        self._resized = True
+        self._layout_chips()
 
     # ------------------------------------------------------------ 창 끌기
     def _draggable(self, *widgets):
@@ -523,14 +560,14 @@ class App:
     def show_help(self):
         hk = self.settings["hotkeys"]
         messagebox.showinfo(APP_NAME, (
-            f"{hk['loot']}  전리품 추가 창\n"
+            "· 전리품 추가: '전리품 획득 목록' 창의 ＋ 추가\n"
             f"{hk['client']}  클라 전환 (배지 클릭도 가능)\n\n"
             "· 자동감지 ON: 전투 화면이 보이면 전투 시작, 필드로 돌아오면 완료 전투 +1\n"
             "  첫 전투 때 사냥이 자동 시작되고, 전투 없이 1분이 지나면\n"
             "  마지막 전투가 끝난 시각으로 사냥이 자동 일시정지돼요 (⚙ 감지설정에서 시간 변경)\n"
             "· 완료 전투 칸 우클릭: ±1 보정, 진행 중 전투 취소\n"
-            "· 전리품 칩 클릭 +1, 우클릭 -1/삭제/단가 수정\n"
-            "· 창 아무 곳이나 끌어서 이동, 우클릭 메뉴\n"
+            "· 전리품 칩 우클릭: 수량·단가·상재/육의전 수정, 삭제\n"
+            "· 창 아무 곳이나 끌어서 이동, 창 가장자리를 끌어서 크기 조절, 우클릭 메뉴\n"
             "· 단축키 변경: settings.json 의 hotkeys (예: \"CTRL+F9\")\n"
             "· 단가: prices.csv (메뉴 → 시세표 다시 읽기)"), parent=self.root)
 
@@ -1403,8 +1440,14 @@ class App:
     # ------------------------------------------------------------ 자동 업데이트
     def notice(self, text, ms=12000):
         self.lb_notice.config(text=text)
+        if text and not self.notice_row.winfo_ismapped():
+            self.notice_row.pack(side="bottom", fill="x", before=self._outer)   # 버튼 줄 바로 위
         if ms:
-            self.root.after(ms, lambda: self.lb_notice.cget("text") == text and self.lb_notice.config(text=""))
+            def clear():
+                if self.lb_notice.cget("text") == text:
+                    self.lb_notice.config(text="")
+                    self.notice_row.pack_forget()
+            self.root.after(ms, clear)
 
     def schedule_update_check(self):
         if self.settings.get("check_update", True) and REPO:
@@ -1637,42 +1680,123 @@ class App:
         self._chip_sig = sig
         for w in self.chips.winfo_children():
             w.destroy()
+        self._chip_widgets = []
         if not items:
-            tk.Label(self.chips, text=f"전리품 없음 ({self.settings['hotkeys']['loot']}로 추가)",
-                     bg=PANEL, fg=DIM, font=F(8)).pack(pady=6)
+            lb = tk.Label(self.chips, text="전리품 없음", bg=PANEL, fg=DIM, font=F(9))
+            self._chip_widgets.append(lb)
+            self._layout_chips()
             return
-        MAX = 6
-        for i, (name, qty) in enumerate(items[:MAX]):
+        for name, qty in items:
             c = tk.Frame(self.chips, bg=CHIP, cursor="hand2")
-            c.grid(row=0, column=i, padx=2, sticky="n")
-            short = name if len(name) <= 5 else name[:4] + "…"
-            a = tk.Label(c, text=short, bg=CHIP, fg=TEXT, font=F(8), width=6)
+            # 이름은 줄이지 않고 다 보여줌 — 길면 두 줄로 나눔
+            a = tk.Label(c, text=name, bg=CHIP, fg=TEXT, font=F(9), wraplength=104, justify="center")
             if self.db.items.get(name, {}).get("kind") == "거래불가":
                 col = DIM
             else:
                 col = (YUK if self.db.kind(name) == "육의전" else GOLD) if self.db.price(name) else RED
-            b = tk.Label(c, text=f"x{qty}", bg=CHIP, fg=col, font=F(8, True))
-            a.pack(padx=2, pady=(2, 0))
-            b.pack(pady=(0, 2))
+            b = tk.Label(c, text=f"x{qty:,}", bg=CHIP, fg=col, font=F(9, True))
+            a.pack(padx=5, pady=(3, 0))
+            b.pack(pady=(0, 3))
             for w in (c, a, b):
-                w.bind("<Button-1>", lambda e, n=name: self.s.add_loot(n, 1))
-                w.bind("<Button-3>", lambda e, n=name: self._chip_menu(e, n))
-        if len(items) > MAX:
-            more = tk.Label(self.chips, text=f"+{len(items) - MAX}", bg=PANEL, fg=SUB,
-                            font=F(10, True), cursor="hand2")
-            more.grid(row=0, column=MAX, padx=4)
-            more.bind("<Button-1>", lambda e: self.open_loot_list())
+                w.bind("<Button-3>", lambda e, n=name: (self.open_chip_edit(n), "break")[1])
+            self._chip_widgets.append(c)
+        self._layout_chips()
 
-    def _chip_menu(self, e, name):
-        p = self.db.price(name)
-        m = tk.Menu(self.root, tearoff=0)
-        m.add_command(label=f"{name}  (단가 {p:,})", state="disabled")
-        m.add_command(label="+1", command=lambda: self.s.add_loot(name, 1))
-        m.add_command(label="-1", command=lambda: self.s.add_loot(name, -1))
-        m.add_command(label="삭제", command=lambda: self.s.add_loot(name, -10 ** 9))
-        m.add_command(label="단가 수정…", command=lambda: self.open_add_loot(name, qty=0))
-        m.tk_popup(e.x_root, e.y_root)
-        return "break"
+    def _layout_chips(self):
+        """칩을 왼쪽부터 채우고 줄이 넘치면 다음 줄로 (흐름 배치). 칸 높이도 내용에 맞춤"""
+        if not getattr(self, "_chip_widgets", None):
+            return
+        width = max(60, self.chips.winfo_width())
+        x = y = row_h = 0
+        gap = 4
+        for c in self._chip_widgets:
+            c.update_idletasks()
+            w, h = c.winfo_reqwidth(), c.winfo_reqheight()
+            if x and x + w > width:
+                x, y = 0, y + row_h + gap
+                row_h = 0
+            c.place(x=x, y=y)
+            x += w + gap
+            row_h = max(row_h, h)
+        need = y + row_h
+        if abs(int(self.chips.cget("height")) - need) > 1:
+            self.chips.config(height=need)
+
+    def open_chip_edit(self, name):
+        """전리품 칩 우클릭: 수량·단가·상재/육의전을 직접 고치는 작은 창"""
+        s = self.s
+        it = self.db.items.get(name, {"price": 0, "kind": ""})
+        w = tk.Toplevel(self.root)
+        w.title("전리품 수정")
+        w.configure(bg=BG, padx=12, pady=10)
+        w.attributes("-topmost", True)
+        w.resizable(False, False)
+        px, py = self.root.winfo_pointerxy()
+        w.geometry(f"+{px - 40}+{py - 20}")
+        tk.Label(w, text=name, bg=BG, fg=TEXT, font=F(11, True), wraplength=260).grid(row=0, column=0, columnspan=3, sticky="w")
+        tk.Label(w, text="수량", bg=BG, fg=SUB, font=F(9)).grid(row=1, column=0, sticky="w", pady=(8, 0))
+        tk.Label(w, text="단가(원)", bg=BG, fg=SUB, font=F(9)).grid(row=1, column=1, sticky="w", pady=(8, 0), padx=(8, 0))
+        v_q = tk.StringVar(value=str(s.loot.get(name, 0)))
+        v_p = tk.StringVar(value=f"{it['price']:,}")
+        e_q = tk.Entry(w, textvariable=v_q, width=8, font=F(11), bg=PANEL, fg=TEXT, insertbackground=TEXT, relief="flat")
+        e_p = tk.Entry(w, textvariable=v_p, width=14, font=F(11), bg=PANEL, fg=TEXT, insertbackground=TEXT, relief="flat")
+        e_q.grid(row=2, column=0, sticky="w")
+        e_p.grid(row=2, column=1, sticky="w", padx=(8, 0))
+        v_k = tk.StringVar(value=self.db.kind(name))
+        kb = tk.Frame(w, bg=BG)
+        kb.grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        for k, col in (("상재", GOLD), ("육의전", YUK)):
+            tk.Radiobutton(kb, text=k, value=k, variable=v_k, bg=BG, fg=col, selectcolor=PANEL,
+                           activebackground=BG, activeforeground=col, font=F(9, True)).pack(side="left", padx=(0, 6))
+        tot = tk.Label(w, text="", bg=BG, fg=DIM, font=F(9))
+        tot.grid(row=4, column=0, columnspan=3, sticky="w", pady=(4, 0))
+
+        def nums():
+            try:
+                q = max(0, int(v_q.get().replace(",", "") or 0))
+            except ValueError:
+                q = None
+            try:
+                p = max(0, int(float(v_p.get().replace(",", "") or 0)))
+            except ValueError:
+                p = None
+            return q, p
+
+        def show(*_):
+            q, p = nums()
+            tot.config(text=f"합계 {q * p:,}원" if q is not None and p is not None else "숫자만 입력해 주세요")
+        v_q.trace_add("write", show)
+        v_p.trace_add("write", show)
+        show()
+
+        def save(_=None):
+            q, p = nums()
+            if q is None or p is None:
+                return
+            old = self.db.items.get(name, {})
+            kind = "육의전" if v_k.get() == "육의전" else (old.get("kind") if old.get("kind") not in ("", "육의전", None) else "직접입력")
+            if p != old.get("price") or kind != old.get("kind"):
+                self.db.set_price(name, p, kind)      # 직접 고친 단가 → 업데이트로 덮어쓰지 않음
+            s.add_loot(name, q - s.loot.get(name, 0))
+            self._chip_sig = None
+            if self.loot_win and self.loot_win.winfo_exists():
+                self.refresh_loot_list()
+            w.destroy()
+
+        def delete():
+            s.add_loot(name, -10 ** 9)
+            self._chip_sig = None
+            if self.loot_win and self.loot_win.winfo_exists():
+                self.refresh_loot_list()
+            w.destroy()
+        bb = tk.Frame(w, bg=BG)
+        bb.grid(row=5, column=0, columnspan=3, sticky="we", pady=(10, 0))
+        self._btn(bb, "저장 (Enter)", save)
+        self._btn(bb, "이 전리품 삭제", delete)
+        self._btn(bb, "닫기", w.destroy, side="right")
+        w.bind("<Return>", save)
+        w.bind("<Escape>", lambda e: w.destroy())
+        w.after(50, lambda: (e_p.focus_force(), e_p.select_range(0, "end")))
 
     # ------------------------------------------------------------ 전리품 추가 창
     def open_add_loot(self, preset="", qty=1):
@@ -1816,7 +1940,7 @@ class App:
             self.refresh_loot_list()
             return
         w = tk.Toplevel(self.root)
-        w.title("획득 전리품 목록")
+        w.title("전리품 획득 목록")
         w.configure(bg=BG)
         w.attributes("-topmost", True)
         st = ttk.Style(w)
@@ -1853,6 +1977,7 @@ class App:
                 self.s.add_loot(n, d)
                 self.refresh_loot_list(keep=n)
 
+        self._btn(bar, "＋ 추가", lambda: self.open_add_loot())
         self._btn(bar, "+1", lambda: change(1))
         self._btn(bar, "-1", lambda: change(-1))
         self._btn(bar, "+10", lambda: change(10))
@@ -1874,7 +1999,7 @@ class App:
                             tags=("yuk",) if k == "육의전" else ())
             if n == keep:
                 tv.selection_set(iid)
-        self.loot_win.title(f"획득 전리품 목록 - {self.s.name}")
+        self.loot_win.title(f"전리품 획득 목록 - {self.s.name}")
         sang, yuk = self.s.profit_split(self.db)
         self.lb_list_total.config(text=f"상재 {sang:,}원   ·   육의전 {yuk:,}원   ·   합계 {sang + yuk:,}원")
         self._chip_sig = None
@@ -1882,6 +2007,8 @@ class App:
     # ------------------------------------------------------------ 저장/종료
     def save_settings(self):
         self.settings["pos"] = [self.root.winfo_x(), self.root.winfo_y()]
+        if getattr(self, "_resized", False):
+            self.settings["size"] = [self.root.winfo_width(), self.root.winfo_height()]
         try:
             save_json(P_SETTINGS, self.settings)
         except OSError:
