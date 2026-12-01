@@ -499,7 +499,7 @@ class App:
         topbar = tk.Frame(self.root, bg=BG)
         topbar.pack(side="top", fill="x", padx=4, pady=(4, 0))
         self.bt_clients = self._btn(topbar, f"클라 {len(self.sessions)}개 ▾", lambda: self.open_clients_menu(self.bt_clients))
-        self._btn(topbar, "⊞ 창 위치 고정", self.open_pos_window)
+        self._btn(topbar, "⊞ 거상 위치 고정", self.open_pos_window)
         self._btn(topbar, "▦ 달력", self.open_calendar)
         self.bt_top = self._btn(topbar, "", self.set_topmost, side="right")
         self._paint_top_btn()
@@ -679,7 +679,7 @@ class App:
             return
         ACC, ACC_D, CELL, CELL_H, CARD, LINE = "#2b8fc6", "#1d5f86", "#2c3038", "#3a404b", "#1d2026", "#111317"
         w = tk.Toplevel(self.root)
-        w.title("거상 창 위치 고정")
+        w.title("거상 위치 고정")
         w.configure(bg=BG, padx=12, pady=10)
         w.attributes("-topmost", True)
         w.resizable(False, False)
