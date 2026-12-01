@@ -185,11 +185,19 @@ class LootParser:
         raw, qty = m.group(1).strip("[]()<>「」'\":·.-_ "), int(m.group(2))
         mp, names = self._names()
         no_trade = "거래불가" in raw
-        if raw in mp:
-            return (mp[raw], qty, True), f"[{raw}] 시세표와 일치"
+        for c in (raw, raw + ")"):                       # 끝 괄호를 잘라낸 경우까지
+            if c in mp:
+                return (mp[c], qty, True), f"[{raw}] 시세표와 일치"
         base = re.sub(r"\(?거래불가\)?", "", raw)
         if base and base in mp and not no_trade:
             return (mp[base], qty, True), f"[{raw}] → {mp[base]}"
+        if no_trade and base:                             # (거래불가) 아이템: 시세표에 '…(거래불가)' 가 따로 있으면 그 값
+            want = base + "(거래불가)"
+            if want in mp:
+                return (mp[want], qty, True), f"[{raw}] → {mp[want]}"
+            close = difflib.get_close_matches(want, [n for n in names if "거래불가" in n], n=1, cutoff=0.75)
+            if close:
+                return (mp[close[0]], qty, True), f"[{raw}] 비슷한 이름 → {mp[close[0]]} (유사도 {sim(want, close[0]):.2f})"
         close = difflib.get_close_matches(raw, names, n=1, cutoff=0.6)
         if close and not no_trade:
             return (mp[close[0]], qty, True), f"[{raw}] 비슷한 이름 → {mp[close[0]]} (유사도 {sim(raw, close[0]):.2f})"

@@ -226,6 +226,13 @@ class App:
         self.db = PriceDB(P_PRICES)
         self.recent = []
         self.defaults = self._load_defaults()
+        changed = False                     # 예전에 0원(거래불가)으로 자동 등록된 '오래된 유물지도'류 → 200만
+        for n, v in self.db.items.items():
+            if "유물지도" in n.replace(" ", "") and not v.get("price") and not v.get("user"):
+                v.update(price=2000000, kind="상재(고정가)")
+                changed = True
+        if changed:
+            self.db.save()
         self.wins = WindowRegistry(self.settings.setdefault("windows", {}),
                                    self.settings.get("game_exe") or self.defaults.get("game_exe", ""))
 
@@ -326,8 +333,8 @@ class App:
     def _panel(self, parent, title=None):
         f = tk.Frame(parent, bg=PANEL, highlightbackground=BORDER, highlightthickness=1)
         if title:
-            t = tk.Label(f, text=title, bg=PANEL, fg=TEXT, font=F(9, True))   # 큰 제목: 굵게·흰색
-            t.pack(side="top", pady=(2, 0))
+            t = tk.Label(f, text=title, bg=PANEL, fg=TEXT, font=F(11, True))   # 큰 제목: 크게·굵게·흰색
+            t.pack(side="top", pady=(1, 0))
             self._draggable(t)
         self._draggable(f)
         return f
@@ -356,7 +363,7 @@ class App:
         body.pack(expand=True)                     # 칸이 커져도 내용은 세로 가운데
         self._draggable(body)
         row = tk.Frame(body, bg=PANEL)
-        row.pack(fill="x", padx=8, pady=(0, 2))
+        row.pack(fill="x", padx=6, pady=0)
         self.lb_time = tk.Label(row, text="00:00:00", bg=PANEL, fg=TEXT, font=F(17))
         self.lb_time.pack(side="left")
         side = tk.Frame(row, bg=PANEL)
@@ -365,7 +372,7 @@ class App:
         self.lb_ntime = self._kv(side, "비전투")
         self._draggable(row, self.lb_time, side)
         self.lb_clock = tk.Label(body, text=" ", bg=PANEL, fg=SUB, font=F(8))
-        self.lb_clock.pack(pady=(0, 4))
+        self.lb_clock.pack(pady=(0, 2))
         self._draggable(self.lb_clock)
 
         # 완료 전투 / 평균 전투 시간 (윗줄 3·4번째)
@@ -377,12 +384,12 @@ class App:
         u1.config(text="회")
         b1.pack(expand=True, anchor="s")
         self.lb_battles_sub = tk.Label(p1, text=" ", bg=PANEL, fg=DIM, font=F(8))
-        self.lb_battles_sub.pack(expand=True, anchor="n", pady=(0, 3))
+        self.lb_battles_sub.pack(expand=True, anchor="n", pady=(0, 2))
         b2, self.lb_avg, u2 = self._bignum(p2)
         u2.config(text="초")
         b2.pack(expand=True, anchor="s")
         self.lb_avg_sub = tk.Label(p2, text=" ", bg=PANEL, fg=DIM, font=F(8))
-        self.lb_avg_sub.pack(expand=True, anchor="n", pady=(0, 3))
+        self.lb_avg_sub.pack(expand=True, anchor="n", pady=(0, 2))
         for w in (p1, self.lb_battles):
             w.bind("<Button-3>", self._battle_menu)
 
@@ -405,15 +412,16 @@ class App:
         self.lb_profit_delta.pack(side="left", padx=(6, 0))
         self._draggable(self.lb_profit_delta)
         split = tk.Frame(pbody, bg=PANEL)
-        split.pack()
+        split.pack(pady=(0, 2))
         self.lb_sang = tk.Label(split, text="상재 0", bg=PANEL, fg=GOLD, font=F(8))
         self.lb_yuk = tk.Label(split, text="육의전 0", bg=PANEL, fg=YUK, font=F(8))
         self.lb_sang.pack(side="left")
         tk.Label(split, text="·", bg=PANEL, fg=DIM, font=F(8)).pack(side="left", padx=3)
         self.lb_yuk.pack(side="left")
         self._draggable(split, self.lb_sang, self.lb_yuk)
-        self.lb_profit_sub = tk.Label(pbody, text=" ", bg=PANEL, fg=RED, font=F(8))
-        self.lb_profit_sub.pack(pady=(0, 3))
+        tk.Label(split, text="·", bg=PANEL, fg=DIM, font=F(8)).pack(side="left", padx=3)
+        self.lb_profit_sub = tk.Label(split, text=" ", bg=PANEL, fg=RED, font=F(8))   # 상재·육의전과 같은 줄 (윗칸 높이 줄이기)
+        self.lb_profit_sub.pack(side="left")
         self._draggable(row, ico)
 
         # 획득 전리품 목록 (아랫줄 전체)
@@ -448,12 +456,8 @@ class App:
         bar.pack(side="bottom", fill="x", padx=4, pady=(0, 4))
         self._btn(bar, "▤ 전리품 획득 목록", self.open_loot_list)
         self._btn(bar, "↺ 저장·초기화", self.reset_session)
-        self.bt_auto = self._btn(bar, "◉ 전투감지", self.toggle_detect)
-        self._btn(bar, "⚙", self.open_detect_settings)
-        self.bt_ocr = self._btn(bar, "◉ 전리품인식", self.toggle_ocr)
-        self._btn(bar, "⚙ ", self.open_ocr_settings)
         self._btn(bar, "✕", self.quit, side="right", fg=SUB)
-        self._btn(bar, "≡", lambda: self.menu.tk_popup(*self.root.winfo_pointerxy()), side="right", fg=SUB)
+        self._btn(bar, "⚙ 설정", self.open_menu, side="right")      # 전투 감지·전리품 인식 설정도 여기 안에
         self._btn(bar, "⟳ 업데이트", self.check_update_now, side="right", fg=GOLD)
         self.bt_update = self._btn(bar, "", self.start_update, side="right", fg=BG)
         self.bt_update.config(bg=GOLD)
@@ -580,8 +584,8 @@ class App:
                       state="disabled")
         m.add_command(label="사냥 기록 열기 (hunt_log.csv)", command=lambda: self._open(P_LOG))
         m.add_command(label="프로그램 데이터 폴더 열기", command=lambda: self._open(DATA))
-        m.add_command(label="전투 감지 설정", command=self.open_detect_settings)
-        m.add_command(label="전리품 인식 설정", command=self.open_ocr_settings)
+        m.add_command(label="전투 감지 설정…", command=self.open_detect_settings)
+        m.add_command(label="전리품 인식 설정…", command=self.open_ocr_settings)
         m.add_command(label="현재 영역을 기본값 파일로 저장 (배포용)", command=self.export_defaults)
         m.add_command(label="단축키 안내", command=self.show_help)
         m.add_separator()
@@ -593,7 +597,26 @@ class App:
         m.add_separator()
         m.add_command(label="종료", command=self.quit)
         self.menu = m
-        self.root.bind("<Button-3>", lambda e: m.tk_popup(e.x_root, e.y_root))
+        self._menu_has_status = False
+        self.root.bind("<Button-3>", lambda e: self.open_menu())
+
+    def open_menu(self):
+        """⚙ 설정 버튼: 맨 위에 전투 감지·전리품 인식 켜기/끄기 상태를 그때그때 보여줌"""
+        m = self.menu
+        dc, lc = self.settings["detect"], self.settings["loot_ocr"]
+        det_ok = dc["enabled"] and self.get_detector(self.cur).ready()
+        ocr_ok = lc["enabled"] and bool(self.ocr_effective(self.cur)[0].get("rel"))
+        d_txt = "◉ 전투 감지 켜짐" if det_ok else ("○ 전투 감지 꺼짐" if not dc["enabled"] else "○ 전투 감지 (영역 미설정)")
+        o_txt = "◉ 전리품 인식 켜짐" if ocr_ok else ("○ 전리품 인식 꺼짐" if not lc["enabled"] else "○ 전리품 인식 (영역 미설정)")
+        if not getattr(self, "_menu_has_status", False):
+            m.insert_separator(0)
+            m.insert_command(0, label="", command=self.toggle_ocr)
+            m.insert_command(0, label="", command=self.toggle_detect)
+            self._menu_has_status = True
+        m.entryconfig(0, label=d_txt + "   (눌러서 켜기/끄기)")
+        m.entryconfig(1, label=o_txt + "   (눌러서 켜기/끄기)")
+        x, y = self.root.winfo_pointerxy()
+        m.tk_popup(x, y)
 
     def _battle_menu(self, e):
         m = tk.Menu(self.root, tearoff=0)
@@ -1711,14 +1734,6 @@ class App:
         en = "진행 중" if s.running else ((s.ended_at or "")[11:] or "--:--:--")
         self.lb_clock.config(text=f"시작 {st}   ·   종료 {en}")
         dc = self.settings["detect"]
-        det = self.get_detector(self.cur)
-        auto_ok = dc["enabled"] and det.ready()
-        self.bt_auto.config(text="◉ 전투감지 ON" if auto_ok else ("○ 전투감지 OFF" if not dc["enabled"] else "○ 전투감지 미설정"),
-                            fg=GREEN if auto_ok else SUB)
-        lc = self.settings["loot_ocr"]
-        ocr_ok = lc["enabled"] and bool(self.ocr_effective(self.cur)[0].get("rel"))
-        self.bt_ocr.config(text="◉ 전리품인식 ON" if ocr_ok else ("○ 전리품인식 OFF" if not lc["enabled"] else "○ 전리품인식 미설정"),
-                           fg=GREEN if ocr_ok else SUB)
         self.lb_battles.config(text=str(s.battles))
         if s.battle_active:
             cur = s.battle_time() - getattr(s, "_battle_start_acc", 0)
