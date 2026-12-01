@@ -4,7 +4,7 @@ echo [1/2] Installing packages...
 python -m pip install --upgrade pyinstaller -r requirements.txt
 if errorlevel 1 goto err
 echo [2/2] Building exe...
-python -m PyInstaller --noconfirm --onefile --noconsole --name GersangHunt --add-data "prices_seed.csv;." --add-data "seed_version.txt;." --add-data "defaults.json;." --add-data "icon.ico;." --icon icon.ico --collect-all winrt gersang_hunt.py
+python -m PyInstaller --noconfirm --onefile --noconsole --name GersangHunt --add-data "prices_seed.csv;." --add-data "seed_version.txt;." --add-data "defaults.json;." --add-data "icon.ico;." --add-data "fonts;fonts" --icon icon.ico --collect-all winrt gersang_hunt.py
 if errorlevel 1 goto err
 echo.
 echo DONE: dist\GersangHunt.exe

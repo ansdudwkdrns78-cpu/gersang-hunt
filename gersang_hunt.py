@@ -147,10 +147,29 @@ def _shade(hx, amt):
     f = lambda c: min(255, int(c + (255 - c) * amt))
     return "#%02x%02x%02x" % (f(r), f(g), f(b))
 BADGE = "#3a4a63"
-FONT = "Malgun Gothic"
+FONT = "Malgun Gothic"        # 메이플스토리 서체를 못 불러오면 맑은 고딕
+
+
+def load_fonts():
+    """exe에 들어 있는 메이플스토리 서체(Bold·Light)를 이 프로그램에서만 쓰도록 등록 (PC에 설치하지 않음).
+    두 파일 모두 글꼴 이름이 'Maplestory' 라서 굵게 = Bold, 보통 = Light 로 나옴"""
+    global FONT
+    d = os.path.join(getattr(sys, "_MEIPASS", BASE), "fonts")
+    if os.name != "nt" or not os.path.isdir(d):
+        return
+    try:
+        import ctypes
+        add = ctypes.windll.gdi32.AddFontResourceExW
+        add.argtypes = [ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_void_p]
+        n = sum(add(os.path.join(d, f), 0x10, None) for f in os.listdir(d) if f.lower().endswith(".ttf"))  # FR_PRIVATE
+        if n:
+            FONT = "Maplestory"
+    except Exception:
+        pass
 
 
 def F(size, bold=False):
+    """bold=True → Maplestory Bold (큰 제목), 아니면 Maplestory Light (나머지 글씨)"""
     return (FONT, size, "bold") if bold else (FONT, size)
 
 
@@ -255,6 +274,11 @@ class App:
                 self.settings["opacity"] = 1.0
             self.settings["opacity_migrated"] = True
         self.root = tk.Tk()
+        global FONT
+        if FONT != "Malgun Gothic":
+            from tkinter import font as tkfont
+            if FONT not in tkfont.families(self.root):   # 서체 등록이 안 됐으면 맑은 고딕으로
+                FONT = "Malgun Gothic"
         self.root.title(f"{APP_NAME} v{VERSION}")
         ico = os.path.join(getattr(sys, "_MEIPASS", BASE), "icon.ico")
         if os.path.exists(ico):
@@ -325,7 +349,7 @@ class App:
 
     def _bignum(self, parent, size=16, unit_size=8, color=TEXT):
         box = tk.Frame(parent, bg=PANEL)
-        num = tk.Label(box, text="0", bg=PANEL, fg=color, font=F(size, True))
+        num = tk.Label(box, text="0", bg=PANEL, fg=color, font=F(size))
         unit = tk.Label(box, text="", bg=PANEL, fg=SUB, font=F(unit_size))
         num.pack(side="left", anchor="s")
         unit.pack(side="left", anchor="s", pady=(0, 3), padx=(2, 0))
@@ -348,7 +372,7 @@ class App:
         self._draggable(body)
         row = tk.Frame(body, bg=PANEL)
         row.pack(fill="x", padx=8, pady=(0, 2))
-        self.lb_time = tk.Label(row, text="00:00:00", bg=PANEL, fg=TEXT, font=F(17, True))
+        self.lb_time = tk.Label(row, text="00:00:00", bg=PANEL, fg=TEXT, font=F(17))
         self.lb_time.pack(side="left")
         side = tk.Frame(row, bg=PANEL)
         side.pack(side="left", padx=(8, 0))
@@ -392,18 +416,18 @@ class App:
         ico.pack(side="left", padx=(0, 6))
         box, self.lb_profit, self.lb_profit_u = self._bignum(row, size=16)
         box.pack(side="left")
-        self.lb_profit_delta = tk.Label(row, text="", bg=PANEL, fg=GREEN, font=F(8, True), width=9, anchor="w")
+        self.lb_profit_delta = tk.Label(row, text="", bg=PANEL, fg=GREEN, font=F(8), width=9, anchor="w")
         self.lb_profit_delta.pack(side="left", padx=(6, 0))
         self._draggable(self.lb_profit_delta)
         split = tk.Frame(pbody, bg=PANEL)
         split.pack()
-        self.lb_sang = tk.Label(split, text="상재 0", bg=PANEL, fg=GOLD, font=F(8, True))
-        self.lb_yuk = tk.Label(split, text="육의전 0", bg=PANEL, fg=YUK, font=F(8, True))
+        self.lb_sang = tk.Label(split, text="상재 0", bg=PANEL, fg=GOLD, font=F(8))
+        self.lb_yuk = tk.Label(split, text="육의전 0", bg=PANEL, fg=YUK, font=F(8))
         self.lb_sang.pack(side="left")
         tk.Label(split, text="·", bg=PANEL, fg=DIM, font=F(8)).pack(side="left", padx=3)
         self.lb_yuk.pack(side="left")
         self._draggable(split, self.lb_sang, self.lb_yuk)
-        self.lb_profit_sub = tk.Label(pbody, text=" ", bg=PANEL, fg=RED, font=F(8, True))
+        self.lb_profit_sub = tk.Label(pbody, text=" ", bg=PANEL, fg=RED, font=F(8))
         self.lb_profit_sub.pack(pady=(0, 3))
         self._draggable(row, ico)
 
@@ -416,7 +440,7 @@ class App:
         self.v_party = tk.BooleanVar(value=bool(self.settings.get("party")))
         tk.Checkbutton(head, text="파티 묶음", variable=self.v_party, command=self.toggle_party,
                        bg=PANEL, fg=TEXT, selectcolor=CHIP, activebackground=PANEL, activeforeground=TEXT,
-                       font=F(8, True), cursor="hand2").pack(side="right", padx=6)
+                       font=F(8), cursor="hand2").pack(side="right", padx=6)
         self.dot = tk.Canvas(head, width=10, height=10, bg=PANEL, highlightthickness=0)
         self.dot_id = self.dot.create_oval(1, 1, 9, 9, fill=DIM, outline="")
         self.dot.pack(side="right")
@@ -462,14 +486,14 @@ class App:
     def _kv(self, parent, key):
         r = tk.Frame(parent, bg=PANEL)
         r.pack(anchor="e")
-        tk.Label(r, text=key, bg=PANEL, fg=SUB, font=F(8, True), width=5, anchor="e").pack(side="left")
-        v = tk.Label(r, text="00:00:00", bg=PANEL, fg=TEXT, font=F(9, True))
+        tk.Label(r, text=key, bg=PANEL, fg=SUB, font=F(8), width=5, anchor="e").pack(side="left")
+        v = tk.Label(r, text="00:00:00", bg=PANEL, fg=TEXT, font=F(9))
         v.pack(side="left", padx=(4, 0))
         self._draggable(r)
         return v
 
     def _btn(self, parent, text, cmd, side="left", fg=TEXT, pack=True):
-        b = tk.Label(parent, text=text, bg=CHIP, fg=fg, font=F(8, True), padx=6, pady=2, cursor="hand2")
+        b = tk.Label(parent, text=text, bg=CHIP, fg=fg, font=F(8), padx=6, pady=2, cursor="hand2")
         if pack:
             b.pack(side=side, padx=(0, 3))
         b.bind("<Button-1>", lambda e: cmd())
@@ -1833,7 +1857,7 @@ class App:
                 col = DIM
             else:
                 col = (YUK if self.db.kind(name) == "육의전" else GOLD) if self.db.price(name) else RED
-            b = tk.Label(c, text=f"x{qty:,}", bg=CHIP, fg=col, font=F(8, True))
+            b = tk.Label(c, text=f"x{qty:,}", bg=CHIP, fg=col, font=F(8))
             a.pack(padx=4, pady=(2, 0), expand=True, anchor="s")
             b.pack(pady=(0, 2), expand=True, anchor="n")
             for w in (c, a, b):
@@ -2213,6 +2237,7 @@ def ensure_files():
 
 if __name__ == "__main__":
     set_dpi_aware()
+    load_fonts()
     migrate_old_files()
     ensure_files()
     App().run()
