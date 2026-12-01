@@ -88,7 +88,8 @@ def migrate_old_files():
 DEFAULT_SETTINGS = {
     "hotkeys": {"client": "F7"},     # 시작(F8)·전투(F9)는 v2.9.0, 전리품 추가(F10)는 v3.0.0에서 삭제
     "clients": 2,
-    "opacity": 0.95,
+    "opacity": 1.0,          # 투명도 기본 100%
+    "theme": None,           # 바탕색 {"bg","panel","chip"} (None = 기본 남색)
     "topmost": True,
     "pos": None,
     "detect": {
@@ -126,6 +127,24 @@ GOLD = "#f0c46a"
 RED = "#ff6b6b"
 GREEN = "#5fd38d"
 CHIP = "#2f333c"
+
+# 바탕색 미리 정해둔 조합: (이름, 바탕, 칸, 칩)
+THEMES = [
+    ("기본 남색", "#15171c", "#23262d", "#2f333c"),
+    ("검정", "#000000", "#141414", "#262626"),
+    ("진회색", "#2b2b2b", "#3a3a3a", "#4a4a4a"),
+    ("짙은 청록", "#0f1f24", "#17323a", "#22444e"),
+    ("짙은 보라", "#1a1424", "#2a2138", "#3a2f4c"),
+    ("짙은 갈색", "#1e1712", "#2e241c", "#3e3226"),
+]
+
+
+def _shade(hx, amt):
+    """hex 색을 amt(0~1)만큼 밝게"""
+    hx = hx.lstrip("#")
+    r, g, b = (int(hx[i:i + 2], 16) for i in (0, 2, 4))
+    f = lambda c: min(255, int(c + (255 - c) * amt))
+    return "#%02x%02x%02x" % (f(r), f(g), f(b))
 BADGE = "#3a4a63"
 FONT = "Malgun Gothic"
 
@@ -222,6 +241,14 @@ class App:
                 ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Gersang.HuntMeter")
             except Exception:
                 pass
+        th = self.settings.get("theme")
+        if th:                                   # 저장된 바탕색으로 시작
+            global BG, PANEL, CHIP
+            BG, PANEL, CHIP = th.get("bg", BG), th.get("panel", PANEL), th.get("chip", CHIP)
+        if not self.settings.get("opacity_migrated"):        # 예전 기본값 95% → 100%
+            if abs(float(self.settings.get("opacity", 1.0)) - 0.95) < 0.001:
+                self.settings["opacity"] = 1.0
+            self.settings["opacity_migrated"] = True
         self.root = tk.Tk()
         self.root.title(f"{APP_NAME} v{VERSION}")
         ico = os.path.join(getattr(sys, "_MEIPASS", BASE), "icon.ico")
@@ -394,8 +421,8 @@ class App:
 
         outer.columnconfigure(0, minsize=262, uniform="col", weight=1)   # 좌우 칸 폭도 같게 (창을 늘리면 같이 늘어남)
         outer.columnconfigure(1, minsize=262, uniform="col", weight=1)
-        outer.rowconfigure(0, weight=1)
-        outer.rowconfigure(1, weight=1)
+        outer.rowconfigure(0, weight=1, uniform="row")   # 위·아래 칸 높이도 같게 (늘리고 줄여도 같은 비율)
+        outer.rowconfigure(1, weight=1, uniform="row")
 
         # 하단 버튼 바
         bar = tk.Frame(self.root, bg=BG)               # 버튼 한 줄 (창을 줄여도 잘리지 않게 맨 아래 먼저 배치)
@@ -514,9 +541,15 @@ class App:
         self.var_top = tk.BooleanVar(value=bool(self.settings["topmost"]))
         m.add_checkbutton(label="항상 위에 표시", variable=self.var_top, command=self.set_topmost)
         op = tk.Menu(m, tearoff=0)
+        op.add_command(label="투명도", state="disabled")
         for v in (1.0, 0.9, 0.8, 0.7, 0.6):
-            op.add_command(label=f"{int(v * 100)}%", command=lambda v=v: self.set_opacity(v))
-        m.add_cascade(label="투명도", menu=op)
+            op.add_command(label=f"   {int(v * 100)}%", command=lambda v=v: self.set_opacity(v))
+        op.add_separator()
+        op.add_command(label="바탕색", state="disabled")
+        for name, b, pn, ch in THEMES:
+            op.add_command(label=f"   {name}", command=lambda b=b, pn=pn, ch=ch: self.set_theme(b, pn, ch))
+        op.add_command(label="   직접 고르기…", command=self.pick_theme)
+        m.add_cascade(label="투명도 · 바탕색", menu=op)
         cl = tk.Menu(m, tearoff=0)
         for n in (1, 2, 3, 4):
             cl.add_command(label=f"{n}개", command=lambda n=n: self.set_clients(n))
@@ -564,6 +597,36 @@ class App:
         self.settings["topmost"] = self.var_top.get()
         self.root.attributes("-topmost", self.settings["topmost"])
         self.save_settings()
+
+    def set_theme(self, bg, panel, chip):
+        """바탕색 바꾸기: 지금 떠 있는 모든 위젯의 바탕·칸·칩 색을 새 색으로 바꿈"""
+        global BG, PANEL, CHIP
+        mapping = {BG.lower(): bg, PANEL.lower(): panel, CHIP.lower(): chip}
+
+        def walk(w):
+            for opt in ("bg", "background", "selectcolor", "activebackground"):
+                try:
+                    cur = str(w.cget(opt)).lower()
+                except tk.TclError:
+                    continue
+                if cur in mapping:
+                    try:
+                        w.configure(**{opt: mapping[cur]})
+                    except tk.TclError:
+                        pass
+            for c in w.winfo_children():
+                walk(c)
+        walk(self.root)
+        BG, PANEL, CHIP = bg, panel, chip
+        self.settings["theme"] = {"bg": bg, "panel": panel, "chip": chip}
+        self._chip_sig = None
+        self.save_settings()
+
+    def pick_theme(self):
+        from tkinter import colorchooser
+        c = colorchooser.askcolor(color=BG, title="바탕색 고르기 (어두운 색 추천)", parent=self.root)
+        if c and c[1]:
+            self.set_theme(c[1], _shade(c[1], 0.08), _shade(c[1], 0.16))
 
     def set_opacity(self, v):
         self.settings["opacity"] = v
@@ -1725,8 +1788,8 @@ class App:
             else:
                 col = (YUK if self.db.kind(name) == "육의전" else GOLD) if self.db.price(name) else RED
             b = tk.Label(c, text=f"x{qty:,}", bg=CHIP, fg=col, font=F(9, True))
-            a.pack(padx=5, pady=(3, 0))
-            b.pack(pady=(0, 3))
+            a.pack(padx=5, pady=(3, 0), expand=True, anchor="s")
+            b.pack(pady=(0, 3), expand=True, anchor="n")
             for w in (c, a, b):
                 w.bind("<Button-3>", lambda e, n=name: (self.open_chip_edit(n), "break")[1])
             self._chip_widgets.append(c)
@@ -1737,18 +1800,26 @@ class App:
         if not getattr(self, "_chip_widgets", None):
             return
         width = max(60, self.chips.winfo_width())
-        x = y = row_h = 0
         gap = 4
         for c in self._chip_widgets:
             c.update_idletasks()
-            w, h = c.winfo_reqwidth(), c.winfo_reqheight()
-            if x and x + w > width:
-                x, y = 0, y + row_h + gap
-                row_h = 0
-            c.place(x=x, y=y)
-            x += w + gap
-            row_h = max(row_h, h)
-        need = y + row_h
+        chips = [c for c in self._chip_widgets if isinstance(c, tk.Frame)]
+        if chips:
+            # 모든 칩을 같은 크기로: 가장 큰 칩(긴 이름은 두 줄)에 맞춤
+            cw = max(c.winfo_reqwidth() for c in chips)
+            ch = max(c.winfo_reqheight() for c in chips)
+            per_row = max(1, (width + gap) // (cw + gap))
+            for i, c in enumerate(chips):
+                r, k = divmod(i, per_row)
+                c.place(x=k * (cw + gap), y=r * (ch + gap), width=cw, height=ch)
+            rows = (len(chips) + per_row - 1) // per_row
+            need = rows * ch + (rows - 1) * gap
+        else:
+            x = y = row_h = 0
+            for c in self._chip_widgets:
+                c.place(x=0, y=0)
+                row_h = max(row_h, c.winfo_reqheight())
+            need = row_h
         if abs(int(self.chips.cget("height")) - need) > 1:
             self.chips.config(height=need)
 
