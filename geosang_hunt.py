@@ -39,7 +39,7 @@ def _read_seed_version():
 
 
 SEED_VERSION = _read_seed_version()
-UPDATE_INTERVAL_MS = 3 * 60 * 60 * 1000   # 실행 중에도 3시간마다 새 버전·새 시세 확인
+UPDATE_INTERVAL_MS = 1 * 60 * 60 * 1000   # 실행 중에도 1시간마다 새 버전·새 시세 확인
 YUK = "#7fb3ff"   # 육의전 표시색
 
 if getattr(sys, "frozen", False):
