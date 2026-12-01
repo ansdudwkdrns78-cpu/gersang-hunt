@@ -138,6 +138,7 @@ class Session:
         self.ended_at = None       # 사냥 종료 시각 (마지막으로 멈춘 때, 진행 중이면 None)
         self.last_battle_end = None  # 마지막 전투 종료 monotonic (자동 종료 판단용, 사냥 시작 때도 갱신)
         self.last_done = None        # 실제로 전투가 끝난 시각 monotonic (전리품 인식 유예시간용)
+        self.credited = {}           # 달력에 이미 기입한 몫 {"total", "sang", "yuk", "secs", "battles"}
 
     # --- 시간 계산
     def _now(self):
@@ -284,6 +285,7 @@ class Session:
             "loot": self.loot,
             "started_at": self.started_at,
             "ended_at": self.ended_at or (datetime.now().strftime("%Y-%m-%d %H:%M:%S") if self.started_at else None),
+            "credited": self.credited,
         }
 
     @classmethod
@@ -296,6 +298,7 @@ class Session:
         s.loot = {k: int(v) for k, v in d.get("loot", {}).items()}
         s.started_at = d.get("started_at")
         s.ended_at = d.get("ended_at")
+        s.credited = dict(d.get("credited") or {})
         return s
 
 
@@ -328,3 +331,40 @@ def save_json(path, data):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     os.replace(tmp, path)
+
+
+# ---------------------------------------------------------------- 날짜별 수익 (달력)
+
+class DailyLedger:
+    """daily_profit.json = {"2026-12-02": {"total", "sang", "yuk", "secs", "battles", "manual"}}"""
+
+    def __init__(self, path):
+        self.path = path
+        self.days = load_json(path, {}) or {}
+
+    def save(self):
+        save_json(self.path, self.days)
+
+    def credit(self, s, db, day=None):
+        """세션에서 아직 기입 안 한 몫만 오늘 날짜에 더함. 더한 금액 반환"""
+        sang, yuk = s.profit_split(db)
+        now = {"total": sang + yuk, "sang": sang, "yuk": yuk, "secs": int(s.elapsed()), "battles": s.battles}
+        delta = {k: now[k] - int(s.credited.get(k, 0)) for k in now}
+        if not any(delta.values()):
+            return 0
+        day = day or datetime.now().strftime("%Y-%m-%d")
+        d = self.days.setdefault(day, {"total": 0, "sang": 0, "yuk": 0, "secs": 0, "battles": 0})
+        for k, v in delta.items():
+            d[k] = max(0, int(d.get(k, 0)) + v)
+        s.credited = now
+        self.save()
+        return delta["total"]
+
+    def set_manual(self, day, total):
+        if total is None:
+            self.days.pop(day, None)
+        else:
+            d = self.days.setdefault(day, {"total": 0, "sang": 0, "yuk": 0, "secs": 0, "battles": 0})
+            d["total"] = int(total)
+            d["manual"] = True
+        self.save()

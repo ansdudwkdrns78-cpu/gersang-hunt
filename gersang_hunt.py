@@ -20,9 +20,9 @@ from collections import deque
 import updater
 from ocr import LineTracker, LootParser, WinOcr
 from version import REPO, VERSION
-from detect import (foreground_window, window_exe, window_pid, GRID, POSITIONS, monitors, place_window, window_frame, window_title, Detector, WindowRegistry, capture_thumb, client_rect, grab, root_window_at, set_dpi_aware,
+from detect import (window_alive, foreground_window, window_exe, window_pid, GRID, POSITIONS, monitors, place_window, window_frame, window_title, Detector, WindowRegistry, capture_thumb, client_rect, grab, root_window_at, set_dpi_aware,
                     to_relative, virtual_screen, window_pid)
-from core import (PriceDB, Session, append_log, fmt_hms, fmt_money, fmt_money_short,
+from core import (DailyLedger, PriceDB, Session, append_log, fmt_hms, fmt_money, fmt_money_short,
                   load_json, save_json)
 
 APP_NAME = "거상 사냥 측정기"
@@ -55,6 +55,7 @@ P_SETTINGS = os.path.join(DATA, "settings.json")
 P_SESSION = os.path.join(DATA, "session.json")
 P_PRICES = os.path.join(DATA, "prices.csv")
 P_LOG = os.path.join(DATA, "hunt_log.csv")
+P_DAILY = os.path.join(DATA, "daily_profit.json")      # 달력: 날짜별 수익
 P_OCRLOG = os.path.join(DATA, "ocr_log")          # 전리품 인식 기록(디버그) 폴더
 P_DEFAULTS = os.path.join(getattr(sys, "_MEIPASS", BASE), "defaults.json")   # 배포용 기본 영역 (exe에 포함)
 P_DEFAULTS_EXPORT = os.path.join(DATA, "defaults.json") if getattr(sys, "frozen", False) else \
@@ -236,6 +237,8 @@ class App:
                 changed = True
         if changed:
             self.db.save()
+        self.ledger = DailyLedger(P_DAILY)
+        self._alive_h = {}                  # 클라별로 마지막으로 본 거상 창 (꺼지면 그날 수익 기입)
         self.wins = WindowRegistry(self.settings.setdefault("windows", {}),
                                    self.settings.get("game_exe") or self.defaults.get("game_exe", ""))
 
@@ -434,7 +437,9 @@ class App:
         p.grid(row=1, column=0, columnspan=4, sticky="nsew", pady=(4, 0))
         head = tk.Frame(p, bg=PANEL)
         head.pack(fill="x", pady=(3, 0))
-        tk.Label(head, text="획득 전리품 목록", bg=PANEL, fg=TEXT, font=F(9, True)).pack(side="left", padx=(8, 0))
+        lt = tk.Label(head, text="획득 전리품 목록", bg=PANEL, fg=TEXT, font=F(9, True))
+        lt.place(relx=0.5, rely=0.5, anchor="center")     # 제목은 가운데
+        self._draggable(lt)
         self.v_party = tk.BooleanVar(value=bool(self.settings.get("party")))
         tk.Checkbutton(head, text="파티 묶음", variable=self.v_party, command=self.toggle_party,
                        bg=PANEL, fg=TEXT, selectcolor=CHIP, activebackground=PANEL, activeforeground=TEXT,
@@ -465,6 +470,7 @@ class App:
         self.lamp_det = self._lamp(bar, "전투감지", self.toggle_detect)       # 켜짐 초록불 / 꺼짐 빨간불 (눌러서 켜기·끄기)
         self.lamp_ocr = self._lamp(bar, "전리품인식", self.toggle_ocr)
         self._btn(bar, "⊞ 창 위치 고정", self.open_pos_window)
+        self._btn(bar, "▦ 달력", self.open_calendar)
         self._btn(bar, "✕", self.quit, side="right", fg=SUB)
         self._btn(bar, "⚙ 설정", self.open_menu, side="right")      # 전투 감지·전리품 인식 설정도 여기 안에
         self._btn(bar, "⟳ 업데이트", self.check_update_now, side="right", fg=GOLD)
@@ -1016,6 +1022,9 @@ class App:
             return
         if ans:
             append_log(P_LOG, s, self.db)
+            got = self.ledger.credit(s, self.db)        # 직접 저장 → 오늘 달력에 수익 기입
+            if got:
+                self.notice(f"오늘 수익에 {fmt_money_short(got)} 기입했어요 (▦ 달력)")
         s.reset()
         self._chip_sig = None
         self.autosave(reschedule=False)
@@ -1193,12 +1202,187 @@ class App:
                         sess.battle_end()            # 완료 전투 +1
             self.refresh_detect_status()
             self.apply_top()
+            self.check_game_exit()
             self._pos_tick = getattr(self, "_pos_tick", 0) + 1
             if self._pos_tick % 3 == 0:              # 1.2초마다 창 위치 확인
                 self.apply_win_pos()
         except Exception as ex:  # 감지 오류로 프로그램이 멈추지 않도록
             print("detect error:", ex)
         self.root.after(400, self.detect_loop)
+
+    def check_game_exit(self):
+        """거상 창이 닫히면(접속 종료) 그 클라의 수익을 오늘 달력에 기입"""
+        for i, sess in enumerate(self.sessions):
+            h = self.wins.resolve(i)
+            if h:
+                self._alive_h[i] = h
+                continue
+            old = self._alive_h.get(i)
+            if old and not window_alive(old):
+                del self._alive_h[i]
+                if sess.running:
+                    sess.pause()
+                got = self.ledger.credit(sess, self.db)
+                self.autosave(reschedule=False)
+                if got:
+                    self.notice(f"[{sess.name}] 거상 종료 — 오늘 수익에 {fmt_money_short(got)} 기입했어요 (▦ 달력)")
+                if getattr(self, "cal_win", None) and self.cal_win.winfo_exists():
+                    self._cal_draw()
+
+    def open_calendar(self):
+        """달력: 날짜마다 그날 번 수익 (거상 종료·저장·프로그램 종료 때 자동 기입, 날짜 눌러서 직접 수정)"""
+        import calendar as _cal
+        import datetime as _dt
+        if getattr(self, "cal_win", None) and self.cal_win.winfo_exists():
+            self.cal_win.lift()
+            return
+        w = tk.Toplevel(self.root)
+        w.title("수익 달력")
+        w.configure(bg=BG, padx=12, pady=10)
+        w.attributes("-topmost", True)
+        w.resizable(False, False)
+        self.cal_win = w
+        today = _dt.date.today()
+        self._cal_ym = [today.year, today.month]
+        CW, CH = 96, 58
+
+        top = tk.Frame(w, bg=BG)
+        top.pack(fill="x")
+
+        def nav(d):
+            y, m = self._cal_ym
+            m += d
+            if m < 1:
+                y, m = y - 1, 12
+            if m > 12:
+                y, m = y + 1, 1
+            self._cal_ym = [y, m]
+            self._cal_draw()
+
+        def navbtn(t, d):
+            b = tk.Label(top, text=t, bg=CHIP, fg=TEXT, font=F(11, True), padx=10, cursor="hand2")
+            b.bind("<Button-1>", lambda e: nav(d))
+            return b
+        navbtn("◀", -1).pack(side="left")
+        lb_title = tk.Label(top, text="", bg=BG, fg=TEXT, font=F(14, True), width=12)
+        lb_title.pack(side="left", padx=6)
+        navbtn("▶", 1).pack(side="left")
+        bt_today = tk.Label(top, text="오늘", bg=CHIP, fg=SUB, font=F(9), padx=8, pady=2, cursor="hand2")
+        bt_today.pack(side="left", padx=8)
+        bt_today.bind("<Button-1>", lambda e: (self._cal_ym.__setitem__(slice(None), [today.year, today.month]),
+                                               self._cal_draw()))
+        lb_sum = tk.Label(top, text="", bg=BG, fg=GOLD, font=F(11, True))
+        lb_sum.pack(side="right")
+
+        grid = tk.Frame(w, bg=BG)
+        grid.pack(pady=(8, 4))
+        for k, name in enumerate("일월화수목금토"):
+            tk.Label(grid, text=name, bg=BG, fg=(RED if k == 0 else YUK if k == 6 else SUB),
+                     font=F(9, True)).grid(row=0, column=k, pady=(0, 3))
+        cells = []
+        for r in range(6):
+            for k in range(7):
+                cv = tk.Canvas(grid, width=CW, height=CH, bg=PANEL, highlightthickness=1,
+                               highlightbackground=BORDER, cursor="hand2")
+                cv.grid(row=r + 1, column=k, padx=1, pady=1)
+                cells.append(cv)
+        lb_info = tk.Label(w, text="날짜에 마우스를 올리면 자세히, 누르면 직접 수정", bg=BG, fg=DIM, font=F(9), anchor="w")
+        lb_info.pack(fill="x")
+        tk.Label(w, text="거상을 종료하거나 '↺ 저장·초기화'로 저장할 때, 프로그램을 끌 때 그날 수익이 자동으로 기입돼요",
+                 bg=BG, fg=DIM, font=F(8), anchor="w").pack(fill="x")
+
+        def info(day):
+            d = self.ledger.days.get(day)
+            if not d:
+                return f"{day}  ·  기록 없음"
+            t = f"{day}  ·  수익 {int(d.get('total', 0)):,}원"
+            if d.get("sang") or d.get("yuk"):
+                t += f"  (상재 {fmt_money_short(d.get('sang', 0))} · 육의전 {fmt_money_short(d.get('yuk', 0))})"
+            if d.get("secs"):
+                t += f"  ·  사냥 {fmt_hms(d['secs'])}"
+            if d.get("battles"):
+                t += f"  ·  전투 {d['battles']}회"
+            if d.get("manual"):
+                t += "  ·  직접 수정함"
+            return t
+
+        def edit(day):
+            d = self.ledger.days.get(day) or {}
+            e = tk.Toplevel(w)
+            e.title("수익 수정")
+            e.configure(bg=BG, padx=12, pady=10)
+            e.attributes("-topmost", True)
+            e.resizable(False, False)
+            px, py = w.winfo_pointerxy()
+            e.geometry(f"+{px - 60}+{py - 20}")
+            tk.Label(e, text=f"{day} 수익(원)", bg=BG, fg=TEXT, font=F(10, True)).pack(anchor="w")
+            v = tk.StringVar(value=f"{int(d.get('total', 0)):,}" if d else "")
+            en = tk.Entry(e, textvariable=v, width=16, font=F(12), bg=PANEL, fg=TEXT, insertbackground=TEXT, relief="flat")
+            en.pack(pady=6)
+            en.focus_set()
+            bb = tk.Frame(e, bg=BG)
+            bb.pack(fill="x")
+
+            def ok(_=None):
+                try:
+                    val = int(float(v.get().replace(",", "").strip() or 0))
+                except ValueError:
+                    return
+                self.ledger.set_manual(day, val)
+                e.destroy()
+                self._cal_draw()
+
+            def clear():
+                self.ledger.set_manual(day, None)
+                e.destroy()
+                self._cal_draw()
+            self._btn(bb, "저장", ok)
+            self._btn(bb, "기록 삭제", clear, fg=RED)
+            self._btn(bb, "취소", e.destroy, side="right", fg=SUB)
+            en.bind("<Return>", ok)
+
+        def draw():
+            if not w.winfo_exists():
+                return
+            y, m = self._cal_ym
+            lb_title.config(text=f"{y}년 {m}월")
+            weeks = _cal.Calendar(firstweekday=6).monthdatescalendar(y, m)
+            month_total = days_n = 0
+            for idx, cv in enumerate(cells):
+                cv.delete("all")
+                r, k = divmod(idx, 7)
+                if r >= len(weeks):
+                    cv.grid_remove()
+                    continue
+                cv.grid()
+                dt = weeks[r][k]
+                day = dt.isoformat()
+                inside = dt.month == m
+                d = self.ledger.days.get(day)
+                total = int(d.get("total", 0)) if d else 0
+                if inside and d:
+                    month_total += total
+                    days_n += 1
+                is_today = dt == today
+                cv.config(bg=(PANEL if inside else BG), highlightbackground=(GOLD if is_today else BORDER),
+                          highlightthickness=(2 if is_today else 1))
+                num_col = RED if k == 0 else YUK if k == 6 else TEXT
+                cv.create_text(6, 4, text=str(dt.day), anchor="nw", fill=(num_col if inside else DIM), font=F(9, True))
+                if d and inside:
+                    cv.create_text(CW / 2, CH / 2 + 7, text=fmt_money_short(total), fill=GOLD, font=F(11, True))
+                    if d.get("secs"):
+                        cv.create_text(CW - 5, 5, text=fmt_hms(d["secs"])[:-3], anchor="ne", fill=DIM, font=F(7))
+                cv.bind("<Enter>", lambda e, day=day: lb_info.config(text=info(day), fg=SUB))
+                cv.bind("<Button-1>", lambda e, day=day, inside=inside: edit(day) if inside else None)
+            avg = month_total // days_n if days_n else 0
+            lb_sum.config(text=f"이번 달 {fmt_money_short(month_total)}" + (f"  ·  {days_n}일  ·  하루 평균 {fmt_money_short(avg)}"
+                                                                         if days_n else ""))
+        self._cal_draw = draw
+        draw()
+        w.update_idletasks()
+        x, y = self._clamp_pos(self.root.winfo_x(), self.root.winfo_y() + self.root.winfo_height() + 4,
+                               w.winfo_reqwidth(), w.winfo_reqheight() + 30)
+        w.geometry(f"+{x}+{y}")
 
     def check_idle(self, sess):
         """전투가 아닌 상태로 idle_minutes(기본 1분)가 지나면 사냥 일시정지.
@@ -2572,6 +2756,11 @@ class App:
             self.root.after(15000, self.autosave)
 
     def quit(self):
+        for ss in self.sessions:                         # 프로그램을 꺼도 그날 수익은 달력에 남게
+            try:
+                self.ledger.credit(ss, self.db)
+            except Exception:
+                pass
         self.autosave(reschedule=False)
         self.save_settings()
         if self.pending_update and os.path.exists(self.pending_update):

@@ -501,3 +501,11 @@ def foreground_window():
     ctypes, wt, u, k = g
     u.GetForegroundWindow.restype = wt.HWND
     return _hv(u.GetForegroundWindow())
+
+
+def window_alive(hwnd):
+    """창이 아직 있는지 (최소화돼 있어도 True)"""
+    g = _init_w32()
+    if not g or not hwnd:
+        return False
+    return bool(g[2].IsWindow(hwnd))
