@@ -265,8 +265,11 @@ class App:
         except tk.TclError:
             pass
         pos = self.settings.get("pos") or [80, 80]
+        if not self.settings.get("size_reset_330"):     # v3.3.0에서 전체 크기를 줄였으므로 예전에 저장한 큰 창 크기는 한 번 초기화
+            self.settings.pop("size", None)
+            self.settings["size_reset_330"] = True
         size = self.settings.get("size")
-        self.root.minsize(480, 250)
+        self.root.minsize(400, 190)
         if size:
             self.root.geometry(f"{size[0]}x{size[1]}+{pos[0]}+{pos[1]}")
         else:
@@ -306,18 +309,18 @@ class App:
     def _panel(self, parent, title=None):
         f = tk.Frame(parent, bg=PANEL, highlightbackground=BORDER, highlightthickness=1)
         if title:
-            t = tk.Label(f, text=title, bg=PANEL, fg=TEXT, font=F(10, True))   # 큰 제목: 굵게·흰색
-            t.pack(side="top", pady=(4, 0))
+            t = tk.Label(f, text=title, bg=PANEL, fg=TEXT, font=F(9, True))   # 큰 제목: 굵게·흰색
+            t.pack(side="top", pady=(2, 0))
             self._draggable(t)
         self._draggable(f)
         return f
 
-    def _bignum(self, parent, size=22, unit_size=9, color=TEXT):
+    def _bignum(self, parent, size=16, unit_size=8, color=TEXT):
         box = tk.Frame(parent, bg=PANEL)
         num = tk.Label(box, text="0", bg=PANEL, fg=color, font=F(size, True))
         unit = tk.Label(box, text="", bg=PANEL, fg=SUB, font=F(unit_size))
         num.pack(side="left", anchor="s")
-        unit.pack(side="left", anchor="s", pady=(0, 5), padx=(3, 0))
+        unit.pack(side="left", anchor="s", pady=(0, 3), padx=(2, 0))
         self._draggable(box, num, unit)
         return box, num, unit
 
@@ -337,14 +340,14 @@ class App:
         self._draggable(body)
         row = tk.Frame(body, bg=PANEL)
         row.pack(fill="x", padx=10, pady=(0, 4))
-        self.lb_time = tk.Label(row, text="00:00:00", bg=PANEL, fg=TEXT, font=F(24, True))
+        self.lb_time = tk.Label(row, text="00:00:00", bg=PANEL, fg=TEXT, font=F(17, True))
         self.lb_time.pack(side="left")
         side = tk.Frame(row, bg=PANEL)
         side.pack(side="left", padx=(12, 0))
         self.lb_btime = self._kv(side, "전투")
         self.lb_ntime = self._kv(side, "비전투")
         self._draggable(row, self.lb_time, side)
-        self.lb_clock = tk.Label(body, text=" ", bg=PANEL, fg=SUB, font=F(9))
+        self.lb_clock = tk.Label(body, text=" ", bg=PANEL, fg=SUB, font=F(8))
         self.lb_clock.pack(pady=(0, 4))
         self._draggable(self.lb_clock)
 
@@ -358,12 +361,12 @@ class App:
         b1, self.lb_battles, u1 = self._bignum(p1)
         u1.config(text="회")
         b1.pack(expand=True, anchor="s")
-        self.lb_battles_sub = tk.Label(p1, text=" ", bg=PANEL, fg=DIM, font=F(9))
+        self.lb_battles_sub = tk.Label(p1, text=" ", bg=PANEL, fg=DIM, font=F(8))
         self.lb_battles_sub.pack(expand=True, anchor="n", pady=(0, 3))
         b2, self.lb_avg, u2 = self._bignum(p2)
         u2.config(text="초")
         b2.pack(expand=True, anchor="s")
-        self.lb_avg_sub = tk.Label(p2, text=" ", bg=PANEL, fg=DIM, font=F(9))
+        self.lb_avg_sub = tk.Label(p2, text=" ", bg=PANEL, fg=DIM, font=F(8))
         self.lb_avg_sub.pack(expand=True, anchor="n", pady=(0, 3))
         for w in (p1, self.lb_battles):
             w.bind("<Button-3>", self._battle_menu)
@@ -376,25 +379,25 @@ class App:
         self._draggable(pbody)
         row = tk.Frame(pbody, bg=PANEL)
         row.pack(pady=(0, 0))
-        ico = tk.Canvas(row, width=30, height=24, bg=PANEL, highlightthickness=0)
-        for i, (x, y) in enumerate([(2, 14), (12, 14), (7, 6)]):
-            ico.create_polygon(x, y + 8, x + 4, y, x + 18, y, x + 14, y + 8,
+        ico = tk.Canvas(row, width=22, height=18, bg=PANEL, highlightthickness=0)
+        for i, (x, y) in enumerate([(1, 10), (9, 10), (5, 4)]):
+            ico.create_polygon(x, y + 6, x + 3, y, x + 13, y, x + 10, y + 6,
                                fill=GOLD if i != 1 else "#d9a441", outline="#8a6a22")
         ico.pack(side="left", padx=(0, 6))
-        box, self.lb_profit, self.lb_profit_u = self._bignum(row, size=22)
+        box, self.lb_profit, self.lb_profit_u = self._bignum(row, size=16)
         box.pack(side="left")
-        self.lb_profit_delta = tk.Label(row, text="", bg=PANEL, fg=GREEN, font=F(9, True), width=9, anchor="w")
+        self.lb_profit_delta = tk.Label(row, text="", bg=PANEL, fg=GREEN, font=F(8, True), width=9, anchor="w")
         self.lb_profit_delta.pack(side="left", padx=(6, 0))
         self._draggable(self.lb_profit_delta)
         split = tk.Frame(pbody, bg=PANEL)
         split.pack()
-        self.lb_sang = tk.Label(split, text="상재 0", bg=PANEL, fg=GOLD, font=F(9, True))
-        self.lb_yuk = tk.Label(split, text="육의전 0", bg=PANEL, fg=YUK, font=F(9, True))
+        self.lb_sang = tk.Label(split, text="상재 0", bg=PANEL, fg=GOLD, font=F(8, True))
+        self.lb_yuk = tk.Label(split, text="육의전 0", bg=PANEL, fg=YUK, font=F(8, True))
         self.lb_sang.pack(side="left")
-        tk.Label(split, text="·", bg=PANEL, fg=DIM, font=F(9)).pack(side="left", padx=4)
+        tk.Label(split, text="·", bg=PANEL, fg=DIM, font=F(8)).pack(side="left", padx=3)
         self.lb_yuk.pack(side="left")
         self._draggable(split, self.lb_sang, self.lb_yuk)
-        self.lb_profit_sub = tk.Label(pbody, text=" ", bg=PANEL, fg=RED, font=F(9, True))
+        self.lb_profit_sub = tk.Label(pbody, text=" ", bg=PANEL, fg=RED, font=F(8, True))
         self.lb_profit_sub.pack(pady=(0, 4))
         self._draggable(row, ico)
 
@@ -403,7 +406,7 @@ class App:
         p.grid(row=1, column=1, sticky="nsew", padx=(4, 0), pady=(4, 0))
         head = tk.Frame(p, bg=PANEL)
         head.pack(fill="x", pady=(3, 0))
-        tk.Label(head, text="획득 전리품 목록", bg=PANEL, fg=TEXT, font=F(10, True)).pack(side="left", padx=(10, 0))
+        tk.Label(head, text="획득 전리품 목록", bg=PANEL, fg=TEXT, font=F(9, True)).pack(side="left", padx=(8, 0))
         self.lb_badge = tk.Label(head, text="클라 1", bg=BADGE, fg=TEXT, font=F(8, True),
                                  padx=7, pady=1, cursor="hand2")
         self.lb_badge.pack(side="right", padx=6)
@@ -419,8 +422,8 @@ class App:
         self._chip_widgets = []
         self._chip_sig = None
 
-        outer.columnconfigure(0, minsize=262, uniform="col", weight=1)   # 좌우 칸 폭도 같게 (창을 늘리면 같이 늘어남)
-        outer.columnconfigure(1, minsize=262, uniform="col", weight=1)
+        outer.columnconfigure(0, minsize=200, uniform="col", weight=1)   # 좌우 칸 폭도 같게 (창을 늘리면 같이 늘어남)
+        outer.columnconfigure(1, minsize=200, uniform="col", weight=1)
         outer.rowconfigure(0, weight=1, uniform="row")   # 위·아래 칸 높이도 같게 (늘리고 줄여도 같은 비율)
         outer.rowconfigure(1, weight=1, uniform="row")
 
@@ -441,7 +444,7 @@ class App:
         self.bt_update.bind("<Leave>", lambda e: self.bt_update.config(bg=GOLD))
         self.bt_update.pack_forget()
         self.notice_row = tk.Frame(self.root, bg=BG)     # 알림 줄: 알림이 있을 때만 보임
-        self.lb_notice = tk.Label(self.notice_row, text="", bg=BG, fg=GOLD, font=F(9))
+        self.lb_notice = tk.Label(self.notice_row, text="", bg=BG, fg=GOLD, font=F(8))
         self.lb_notice.pack(side="left", padx=6)
         self._draggable(bar, self.notice_row, self.lb_notice)
         outer.pack_forget()                               # 버튼 줄을 먼저 두고 나머지 공간을 칸들이 채우게
@@ -452,14 +455,14 @@ class App:
     def _kv(self, parent, key):
         r = tk.Frame(parent, bg=PANEL)
         r.pack(anchor="e")
-        tk.Label(r, text=key, bg=PANEL, fg=SUB, font=F(9, True), width=5, anchor="e").pack(side="left")
-        v = tk.Label(r, text="00:00:00", bg=PANEL, fg=TEXT, font=F(10, True))
+        tk.Label(r, text=key, bg=PANEL, fg=SUB, font=F(8, True), width=5, anchor="e").pack(side="left")
+        v = tk.Label(r, text="00:00:00", bg=PANEL, fg=TEXT, font=F(9, True))
         v.pack(side="left", padx=(4, 0))
         self._draggable(r)
         return v
 
     def _btn(self, parent, text, cmd, side="left", fg=TEXT, pack=True):
-        b = tk.Label(parent, text=text, bg=CHIP, fg=fg, font=F(8, True), padx=7, pady=3, cursor="hand2")
+        b = tk.Label(parent, text=text, bg=CHIP, fg=fg, font=F(8, True), padx=6, pady=2, cursor="hand2")
         if pack:
             b.pack(side=side, padx=(0, 3))
         b.bind("<Button-1>", lambda e: cmd())
@@ -1775,21 +1778,21 @@ class App:
             w.destroy()
         self._chip_widgets = []
         if not items:
-            lb = tk.Label(self.chips, text="전리품 없음", bg=PANEL, fg=DIM, font=F(9))
+            lb = tk.Label(self.chips, text="전리품 없음", bg=PANEL, fg=DIM, font=F(8))
             self._chip_widgets.append(lb)
             self._layout_chips()
             return
         for name, qty in items:
             c = tk.Frame(self.chips, bg=CHIP, cursor="hand2")
             # 이름은 줄이지 않고 다 보여줌 — 길면 두 줄로 나눔
-            a = tk.Label(c, text=name, bg=CHIP, fg=TEXT, font=F(9), wraplength=104, justify="center")
+            a = tk.Label(c, text=name, bg=CHIP, fg=TEXT, font=F(8), wraplength=84, justify="center")
             if self.db.items.get(name, {}).get("kind") == "거래불가":
                 col = DIM
             else:
                 col = (YUK if self.db.kind(name) == "육의전" else GOLD) if self.db.price(name) else RED
-            b = tk.Label(c, text=f"x{qty:,}", bg=CHIP, fg=col, font=F(9, True))
-            a.pack(padx=5, pady=(3, 0), expand=True, anchor="s")
-            b.pack(pady=(0, 3), expand=True, anchor="n")
+            b = tk.Label(c, text=f"x{qty:,}", bg=CHIP, fg=col, font=F(8, True))
+            a.pack(padx=4, pady=(2, 0), expand=True, anchor="s")
+            b.pack(pady=(0, 2), expand=True, anchor="n")
             for w in (c, a, b):
                 w.bind("<Button-3>", lambda e, n=name: (self.open_chip_edit(n), "break")[1])
             self._chip_widgets.append(c)
@@ -1822,6 +1825,11 @@ class App:
             need = row_h
         if abs(int(self.chips.cget("height")) - need) > 1:
             self.chips.config(height=need)
+            # 크기를 직접 정해둔 창이라도 전리품 줄이 늘면 잘리지 않게 창 높이를 늘림
+            self.root.update_idletasks()
+            req, cur = self.root.winfo_reqheight(), self.root.winfo_height()
+            if req > cur > 1:
+                self.root.geometry(f"{self.root.winfo_width()}x{req}")
 
     def open_chip_edit(self, name):
         """전리품 칩 우클릭: 수량·단가·상재/육의전을 직접 고치는 작은 창"""
