@@ -51,6 +51,9 @@ P_SETTINGS = os.path.join(BASE, "settings.json")
 P_SESSION = os.path.join(BASE, "session.json")
 P_PRICES = os.path.join(BASE, "prices.csv")
 P_LOG = os.path.join(BASE, "hunt_log.csv")
+P_DEFAULTS = os.path.join(getattr(sys, "_MEIPASS", BASE), "defaults.json")   # 배포용 기본 영역 (exe에 포함)
+P_DEFAULTS_EXPORT = os.path.join(BASE, "defaults.json") if getattr(sys, "frozen", False) else \
+    os.path.join(BASE, "defaults_export.json")
 
 DEFAULT_SETTINGS = {
     "hotkeys": {"run": "F8", "battle": "F9", "loot": "F10", "client": "F7"},
@@ -155,7 +158,9 @@ class App:
         self.settings["loot_ocr"] = {**DEFAULT_SETTINGS["loot_ocr"], **self.settings.get("loot_ocr", {})}
         self.db = PriceDB(P_PRICES)
         self.recent = []
-        self.wins = WindowRegistry(self.settings.setdefault("windows", {}))
+        self.defaults = self._load_defaults()
+        self.wins = WindowRegistry(self.settings.setdefault("windows", {}),
+                                   self.settings.get("game_exe") or self.defaults.get("game_exe", ""))
 
         data = load_json(P_SESSION, {})
         self.sessions = [Session.from_dict(d) for d in data.get("sessions", [])]
@@ -398,6 +403,7 @@ class App:
         m.add_command(label="사냥 기록 열기 (hunt_log.csv)", command=lambda: self._open(P_LOG))
         m.add_command(label="전투 감지 설정", command=self.open_detect_settings)
         m.add_command(label="전리품 인식 설정", command=self.open_ocr_settings)
+        m.add_command(label="현재 영역을 기본값 파일로 저장 (배포용)", command=self.export_defaults)
         m.add_command(label="단축키 안내", command=self.show_help)
         m.add_separator()
         self.var_auto_up = tk.BooleanVar(value=bool(self.settings.get("auto_update", True)))
@@ -517,6 +523,86 @@ class App:
         except queue.Empty:
             pass
 
+    # ------------------------------------------------------------ 기본 영역 (처음 켰을 때 쓰는 영역)
+    def _load_defaults(self):
+        """exe에 들어 있는 defaults.json 과 저장소에서 받은 것 중 version 이 새로운 쪽"""
+        bundled = load_json(P_DEFAULTS, {}) or {}
+        cached = self.settings.get("defaults_cache") or {}
+        best = cached if (cached.get("version") or "") > (bundled.get("version") or "") else bundled
+        best.setdefault("sizes", {})
+        return best
+
+    def _apply_remote_defaults(self, data):
+        self.settings["defaults_cache"] = data
+        self.defaults = self._load_defaults()
+        if not self.settings.get("game_exe") and self.defaults.get("game_exe"):
+            self.wins.default_exe = self.defaults["game_exe"]
+        self.detectors.clear()
+        self.save_settings()
+        self.notice("기본 영역 설정이 갱신됐어요")
+
+    def client_size(self, i):
+        h = self.wins.resolve(i)
+        cl = client_rect(h) if h else None
+        return f"{cl[2]}x{cl[3]}" if cl else None
+
+    def default_cfg(self, i, kind):
+        size = self.client_size(i)
+        if not size:
+            return None
+        d = (self.defaults.get("sizes", {}).get(size) or {}).get(kind)
+        return d if d and d.get("rel") else None
+
+    def det_effective(self, i):
+        """(설정, 출처) — 직접 지정한 영역이 있으면 그것, 없으면 기본 영역. 출처: custom/default/none"""
+        u = self.det_cfg(i)
+        if u.get("rel"):
+            return u, "custom"
+        d = self.default_cfg(i, "detect")
+        return (d, "default") if d else (u, "none")
+
+    def ocr_effective(self, i):
+        u = self.settings["loot_ocr"]["clients"].get(str(i)) or {}
+        if u.get("rel"):
+            return u, "custom"
+        d = self.default_cfg(i, "loot_ocr")
+        return (d, "default") if d else (u, "none")
+
+    def src_text(self, src):
+        return {"custom": "직접 지정", "default": "기본 영역", "none": ""}[src]
+
+    def export_defaults(self):
+        """지금 직접 지정한 영역들을 배포용 기본값 파일로 저장 (창 크기별)"""
+        data = load_json(P_DEFAULTS_EXPORT, {}) or {}
+        data.setdefault("sizes", {})
+        saved = []
+        for i in range(len(self.sessions)):
+            size = self.client_size(i)
+            det_u = self.det_cfg(i)
+            ocr_u = self.settings["loot_ocr"]["clients"].get(str(i)) or {}
+            if not size or not (det_u.get("rel") or ocr_u.get("rel")):
+                continue
+            entry = data["sizes"].setdefault(size, {})
+            if det_u.get("rel"):
+                entry["detect"] = {k: det_u[k] for k in ("rel", "battle", "field") if det_u.get(k)}
+            if ocr_u.get("rel"):
+                entry["loot_ocr"] = {"rel": ocr_u["rel"], "invert": bool(ocr_u.get("invert"))}
+            saved.append(f"{self.sessions[i].name} ({size})")
+        if not saved:
+            messagebox.showinfo(APP_NAME, "저장할 영역이 없어요.\n거상 창을 켠 상태에서 전투 감지·전리품 인식 영역을 먼저 지정해 주세요.",
+                                parent=self.root)
+            return
+        data["game_exe"] = self.settings.get("game_exe") or self.defaults.get("game_exe", "")
+        data["version"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        save_json(P_DEFAULTS_EXPORT, data)
+        messagebox.showinfo(APP_NAME, "기본 영역 파일을 저장했어요.\n\n" + "\n".join(saved) +
+                            f"\n\n{P_DEFAULTS_EXPORT}\n\n이 파일을 저장소의 defaults.json 으로 올리면 모든 사용자의 "
+                            "처음 영역이 이 값으로 정해져요. (각자 영역 지정으로 바꿀 수 있음)", parent=self.root)
+        try:
+            os.startfile(os.path.dirname(P_DEFAULTS_EXPORT))
+        except Exception:
+            pass
+
     # ------------------------------------------------------------ 거상 창 기준 영역
     def region_from_drag(self, rect, parent):
         """드래그한 화면 영역 → 그 아래 거상 창에 현재 클라를 연결하고 창 기준 상대 영역 반환 (실패 시 None)"""
@@ -538,6 +624,10 @@ class App:
                               "이미 지정한 다른 영역도 새 창 기준으로 바뀌어요. 계속할까요?", parent=parent):
                 return None
         self.wins.bind(self.cur, hwnd)
+        exe = (self.wins.info(self.cur) or {}).get("exe")
+        if exe and not self.settings.get("game_exe"):
+            self.settings["game_exe"] = exe          # 다른 클라도 이 exe 창에 자동 연결
+            self.wins.default_exe = exe
         self.save_settings()
         return rel
 
@@ -556,9 +646,10 @@ class App:
         return self.settings["detect"]["clients"].setdefault(str(i), {})
 
     def get_detector(self, i):
+        cfg, _ = self.det_effective(i)
         d = self.detectors.get(i)
-        if d is None:
-            d = self.detectors[i] = Detector(self.det_cfg(i))
+        if d is None or d.cfg is not cfg:        # 직접 지정 ↔ 기본 영역이 바뀌면 새로
+            d = self.detectors[i] = Detector(cfg)
         return d
 
     def toggle_detect(self):
@@ -694,7 +785,7 @@ class App:
             self.select_region(done, "거상 창 안에서 전투 중에만 바뀌는 부분을 드래그하세요  (Esc 취소)")
 
         def save_ref(kind):
-            cfg = self.det_cfg(self.cur)
+            cfg, src = self.det_effective(self.cur)
             if not cfg.get("rel"):
                 messagebox.showinfo(APP_NAME, "먼저 ① 영역을 지정하세요.", parent=w)
                 return
@@ -704,6 +795,11 @@ class App:
                 messagebox.showerror(APP_NAME, "거상 창을 찾지 못했거나 캡처에 실패했어요.\n게임 창이 켜져 있는지 확인해 주세요.",
                                      parent=w)
                 return
+            if src == "default":                  # 기본 영역을 쓰다가 기준 화면을 새로 저장 → 내 설정으로 복사
+                u = self.det_cfg(self.cur)
+                u.clear()
+                u.update({k: list(v) for k, v in cfg.items() if k in ("rel", "battle", "field") and v})
+                cfg = u
             cfg[kind] = th
             self.detectors.pop(self.cur, None)
             self.save_settings()
@@ -748,14 +844,15 @@ class App:
         bar.grid(row=11, column=0, columnspan=3, sticky="we", pady=(10, 0))
 
         def clear():
-            if messagebox.askyesno(APP_NAME, f"[{self.s.name}] 감지 설정을 지울까요?", parent=w):
+            if messagebox.askyesno(APP_NAME, f"[{self.s.name}] 직접 지정한 감지 영역을 지우고 기본 영역으로 돌아갈까요?",
+                                   parent=w):
                 self.det_cfg(self.cur).clear()
                 self.detectors.pop(self.cur, None)
                 self.save_settings()
                 self.refresh_detect_status(full=True)
 
         self._btn(bar, "클라 전환", lambda: (self.next_client(), self.refresh_detect_status(full=True)))
-        self._btn(bar, "이 클라 감지 지우기", clear)
+        self._btn(bar, "기본 영역으로 되돌리기", clear)
         self._btn(bar, "닫기", w.destroy, side="right")
         self.refresh_detect_status(full=True)
 
@@ -763,14 +860,14 @@ class App:
         w = self.det_win
         if not (w and w.winfo_exists()):
             return
-        cfg = self.det_cfg(self.cur)
+        cfg, src = self.det_effective(self.cur)
         det = self.get_detector(self.cur)
         if full:
             self.lb_det_title.config(text=f"[{self.s.name}] 자동 전투 감지")
             r = cfg.get("rel")
             wd, wc = self.win_desc(self.cur)
-            self.lb_det_rect.config(text=(f"✔ 창 안 위치 {r[0]},{r[1]}  크기 {r[2]}x{r[3]}  ·  {wd}" if r else "미지정"),
-                                    fg=(wc if r else DIM))
+            self.lb_det_rect.config(text=(f"✔ [{self.src_text(src)}] 창 안 {r[0]},{r[1]}  {r[2]}x{r[3]}  ·  {wd}"
+                                          if r else f"미지정  ·  {wd}"), fg=(wc if r else DIM))
             self.lb_det_b.config(text="✔ 저장됨" if cfg.get("battle") else "미저장", fg=GREEN if cfg.get("battle") else DIM)
             self.lb_det_f.config(text="✔ 저장됨" if cfg.get("field") else "미저장", fg=GREEN if cfg.get("field") else DIM)
         if not det.ready():
@@ -809,7 +906,7 @@ class App:
             if lc.get("enabled") and eng.ok:
                 parser.keywords = [k.replace(" ", "") for k in lc.get("keywords", []) if k.strip()]
                 for i in range(len(self.sessions)):
-                    cfg = lc["clients"].get(str(i)) or {}
+                    cfg, _ = self.ocr_effective(i)      # 직접 지정 영역, 없으면 기본 영역
                     rel = cfg.get("rel")
                     if not rel:
                         continue
@@ -864,7 +961,7 @@ class App:
 
     def toggle_ocr(self):
         lc = self.settings["loot_ocr"]
-        if not lc["clients"].get(str(self.cur), {}).get("rel"):
+        if not self.ocr_effective(self.cur)[0].get("rel"):
             lc["enabled"] = True
             self.open_ocr_settings()
         else:
@@ -914,7 +1011,11 @@ class App:
         self.v_invert = tk.BooleanVar(value=False)
 
         def set_invert():
-            lc["clients"].setdefault(str(self.cur), {})["invert"] = self.v_invert.get()
+            cfg, src = self.ocr_effective(self.cur)
+            u = lc["clients"].setdefault(str(self.cur), {})
+            if src == "default":                      # 기본 영역을 내 설정으로 복사한 뒤 바꿈
+                u["rel"] = list(cfg["rel"])
+            u["invert"] = self.v_invert.get()
             self.save_settings()
         tk.Checkbutton(opt, text="색 반전 (어두운 바탕의 밝은 글씨가 잘 안 읽힐 때)", variable=self.v_invert,
                        command=set_invert, bg=BG, fg=TEXT, selectcolor=PANEL, activebackground=BG,
@@ -958,6 +1059,14 @@ class App:
         bar = tk.Frame(w, bg=BG)
         bar.grid(row=9, column=0, columnspan=3, sticky="we", pady=(6, 0))
         self._btn(bar, "선택 취소", undo)
+
+        def revert():
+            if messagebox.askyesno(APP_NAME, f"[{self.s.name}] 직접 지정한 메시지 영역을 지우고 기본 영역으로 돌아갈까요?",
+                                   parent=w):
+                lc["clients"].pop(str(self.cur), None)
+                self.save_settings()
+                self.refresh_ocr_window(full=True)
+        self._btn(bar, "기본 영역으로 되돌리기", revert)
         self._btn(bar, "클라 전환", lambda: (self.next_client(), self.refresh_ocr_window(full=True)))
         self._btn(bar, "닫기", w.destroy, side="right")
         self.refresh_ocr_window(full=True, log=True)
@@ -973,13 +1082,13 @@ class App:
         if not (w and w.winfo_exists()):
             return
         lc = self.settings["loot_ocr"]
-        cfg = lc["clients"].get(str(self.cur), {})
+        cfg, src = self.ocr_effective(self.cur)
         if full:
             self.lb_ocr_title.config(text=f"[{self.s.name}] 전리품 자동 인식")
             r = cfg.get("rel")
             wd, wc = self.win_desc(self.cur)
-            self.lb_ocr_rect.config(text=(f"✔ 창 안 위치 {r[0]},{r[1]}  크기 {r[2]}x{r[3]}  ·  {wd}" if r else "미지정"),
-                                    fg=(wc if r else DIM))
+            self.lb_ocr_rect.config(text=(f"✔ [{self.src_text(src)}] 창 안 {r[0]},{r[1]}  {r[2]}x{r[3]}  ·  {wd}"
+                                          if r else f"미지정  ·  {wd}"), fg=(wc if r else DIM))
             self.v_invert.set(bool(cfg.get("invert")))
         on = "켜짐" if lc["enabled"] else "꺼짐 (하단 버튼으로 켜기)"
         self.lb_ocr_status.config(text=f"상태: {on} · {self.ocr_status}",
@@ -1016,6 +1125,12 @@ class App:
             seed = None
         if seed:
             self.root.after(0, lambda: self._apply_seed(*seed))
+        try:
+            dflt = updater.check_defaults(REPO, self.defaults.get("version", "")) if auto else None
+        except Exception:
+            dflt = None
+        if dflt:
+            self.root.after(0, lambda: self._apply_remote_defaults(dflt))
         # ② 프로그램
         if self.pending_update:
             return
@@ -1144,12 +1259,12 @@ class App:
         en = "진행 중" if s.running else ((s.ended_at or "")[11:] or "--:--:--")
         self.lb_clock.config(text=f"시작 {st}   ·   종료 {en}")
         dc = self.settings["detect"]
-        det = self.detectors.get(self.cur)
-        auto_ok = dc["enabled"] and det is not None and det.ready()
+        det = self.get_detector(self.cur)
+        auto_ok = dc["enabled"] and det.ready()
         self.bt_auto.config(text="◉ 전투감지 ON" if auto_ok else ("○ 전투감지 OFF" if not dc["enabled"] else "○ 전투감지 미설정"),
                             fg=GREEN if auto_ok else SUB)
         lc = self.settings["loot_ocr"]
-        ocr_ok = lc["enabled"] and bool(lc["clients"].get(str(self.cur), {}).get("rel"))
+        ocr_ok = lc["enabled"] and bool(self.ocr_effective(self.cur)[0].get("rel"))
         self.bt_ocr.config(text="◉ 전리품인식 ON" if ocr_ok else ("○ 전리품인식 OFF" if not lc["enabled"] else "○ 전리품인식 미설정"),
                            fg=GREEN if ocr_ok else SUB)
         self.lb_battles.config(text=str(s.battles))

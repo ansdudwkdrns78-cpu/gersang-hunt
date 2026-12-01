@@ -317,8 +317,9 @@ class WindowRegistry:
     """클라 번호 ↔ 거상 창 연결. cfg = settings["windows"] = {"0": {"hwnd", "exe", "title", "last":[x,y]}}
     게임을 다시 켜서 창 핸들이 바뀌면 같은 exe의 창 중 예전 위치와 가장 가까운 창으로 자동 재연결"""
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, default_exe=""):
         self.cfg = cfg
+        self.default_exe = default_exe   # 연결 안 된 클라를 자동으로 붙일 거상 exe 이름
         self._retry = {}
 
     def bind(self, i, hwnd):
@@ -338,7 +339,7 @@ class WindowRegistry:
         import time
         c = self.cfg.get(str(i))
         if not c or not c.get("exe"):
-            return 0
+            return self._auto_bind(i)
         h = c.get("hwnd") or 0
         if h and client_rect(h) is not None and window_exe(h) == c["exe"]:
             return h
@@ -356,6 +357,24 @@ class WindowRegistry:
         lx, ly = c.get("last") or (0, 0)
         best = min(cands, key=lambda w: (client_rect(w)[0] - lx) ** 2 + (client_rect(w)[1] - ly) ** 2)
         c["hwnd"] = best
+        return best
+
+    def _auto_bind(self, i):
+        """연결된 적 없는 클라: 아직 다른 클라에 안 붙은 거상 창 중 가장 왼쪽 창에 자동 연결"""
+        import time
+        if not self.default_exe:
+            return 0
+        now = time.monotonic()
+        if now - self._retry.get(("auto", i), 0) < 3:
+            return 0
+        self._retry[("auto", i)] = now
+        used = {v.get("hwnd") for k, v in self.cfg.items() if k != str(i)}
+        cands = [w for w in list_windows(self.default_exe) if w not in used and client_rect(w)]
+        if not cands:
+            return 0
+        best = min(cands, key=lambda w: (client_rect(w)[0], client_rect(w)[1]))
+        self.bind(i, best)
+        self.cfg[str(i)]["auto"] = True
         return best
 
     def abs_rect(self, i, rel):

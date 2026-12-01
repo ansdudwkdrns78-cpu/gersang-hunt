@@ -86,6 +86,16 @@ def check_seed(repo, current):
     return ver, fetch_text(RAW.format(repo, "prices_seed.csv"), timeout=20)
 
 
+def check_defaults(repo, current):
+    """저장소의 기본 영역(defaults.json) version 이 더 새로우면 dict, 아니면 None"""
+    if not repo:
+        return None
+    data = json.loads(fetch_text(RAW.format(repo, "defaults.json")))
+    if not isinstance(data, dict) or (data.get("version") or "") <= (current or ""):
+        return None
+    return data
+
+
 def apply_and_restart(new, restart=True):
     """이 프로세스가 끝나길 기다렸다가 exe 교체(restart=True 면 재실행)하는 배치 실행. 호출 후 앱은 바로 종료할 것"""
     exe = sys.executable
