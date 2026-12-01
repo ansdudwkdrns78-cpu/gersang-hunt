@@ -458,6 +458,8 @@ class App:
         bar.pack(side="bottom", fill="x", padx=4, pady=(0, 4))
         self._btn(bar, "▤ 전리품 획득 목록", self.open_loot_list)
         self._btn(bar, "↺ 저장·초기화", self.reset_session)
+        self.lamp_det = self._lamp(bar, "전투감지", self.toggle_detect)       # 켜짐 초록불 / 꺼짐 빨간불 (눌러서 켜기·끄기)
+        self.lamp_ocr = self._lamp(bar, "전리품인식", self.toggle_ocr)
         self._btn(bar, "✕", self.quit, side="right", fg=SUB)
         self._btn(bar, "⚙ 설정", self.open_menu, side="right")      # 전투 감지·전리품 인식 설정도 여기 안에
         self._btn(bar, "⟳ 업데이트", self.check_update_now, side="right", fg=GOLD)
@@ -491,6 +493,25 @@ class App:
         b.bind("<Enter>", lambda e: b.config(bg="#3d424d"))
         b.bind("<Leave>", lambda e: b.config(bg=CHIP))
         return b
+
+    def _lamp(self, parent, text, cmd):
+        f = tk.Frame(parent, bg=CHIP, cursor="hand2")
+        f.pack(side="left", padx=(0, 3))
+        dot = tk.Label(f, text="●", bg=CHIP, fg=RED, font=F(9), padx=0)
+        dot.pack(side="left", padx=(6, 2))
+        lb = tk.Label(f, text=text, bg=CHIP, fg=TEXT, font=F(8), pady=2)
+        lb.pack(side="left", padx=(0, 6))
+        for wdg in (f, dot, lb):
+            wdg.bind("<Button-1>", lambda e: cmd())
+            wdg.bind("<Enter>", lambda e: [x.config(bg="#3d424d") for x in (f, dot, lb)])
+            wdg.bind("<Leave>", lambda e: [x.config(bg=CHIP) for x in (f, dot, lb)])
+        return dot, lb
+
+    def _set_lamp(self, lamp, on, text):
+        dot, lb = lamp
+        if dot.cget("fg") != (GREEN if on else RED) or lb.cget("text") != text:
+            dot.config(fg=GREEN if on else RED)
+            lb.config(text=text)
 
     # ------------------------------------------------------------ 작업표시줄
     def show_in_taskbar(self):
@@ -1939,6 +1960,11 @@ class App:
         en = "진행 중" if s.running else ((s.ended_at or "")[11:] or "--:--:--")
         self.lb_clock.config(text=f"시작 {st}   ·   종료 {en}")
         dc = self.settings["detect"]
+        lc = self.settings["loot_ocr"]
+        det_ok = dc["enabled"] and self.get_detector(self.cur).ready()
+        ocr_ok = lc["enabled"] and bool(self.ocr_effective(self.cur)[0].get("rel"))
+        self._set_lamp(self.lamp_det, det_ok, "전투감지" if (det_ok or not dc["enabled"]) else "전투감지 미설정")
+        self._set_lamp(self.lamp_ocr, ocr_ok, "전리품인식" if (ocr_ok or not lc["enabled"]) else "전리품인식 미설정")
         self.lb_battles.config(text=str(s.battles))
         if s.battle_active:
             cur = s.battle_time() - getattr(s, "_battle_start_acc", 0)
