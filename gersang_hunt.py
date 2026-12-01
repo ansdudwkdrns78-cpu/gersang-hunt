@@ -460,6 +460,7 @@ class App:
         self._btn(bar, "↺ 저장·초기화", self.reset_session)
         self.lamp_det = self._lamp(bar, "전투감지", self.toggle_detect)       # 켜짐 초록불 / 꺼짐 빨간불 (눌러서 켜기·끄기)
         self.lamp_ocr = self._lamp(bar, "전리품인식", self.toggle_ocr)
+        self._btn(bar, "⊞ 창 위치 고정", self.open_pos_window)
         self._btn(bar, "✕", self.quit, side="right", fg=SUB)
         self._btn(bar, "⚙ 설정", self.open_menu, side="right")      # 전투 감지·전리품 인식 설정도 여기 안에
         self._btn(bar, "⟳ 업데이트", self.check_update_now, side="right", fg=GOLD)
@@ -600,7 +601,6 @@ class App:
         for n in (1, 2, 3):
             cl.add_command(label=f"{n}개", command=lambda n=n: self.set_clients(n))
         m.add_cascade(label="클라 수", menu=cl)
-        m.add_command(label="거상 창 위치 고정…", command=self.open_pos_window)
         m.add_separator()
         m.add_command(label="시세표 열기 (prices.csv)", command=lambda: self._open(P_PRICES))
         m.add_command(label="시세표 다시 읽기", command=self.reload_prices)
@@ -824,22 +824,8 @@ class App:
             self.notice(f"거상 창 {moved}개를 정해 둔 자리로 옮겼어요")
 
     def open_menu(self):
-        """⚙ 설정 버튼: 맨 위에 전투 감지·전리품 인식 켜기/끄기 상태를 그때그때 보여줌"""
-        m = self.menu
-        dc, lc = self.settings["detect"], self.settings["loot_ocr"]
-        det_ok = dc["enabled"] and self.get_detector(self.cur).ready()
-        ocr_ok = lc["enabled"] and bool(self.ocr_effective(self.cur)[0].get("rel"))
-        d_txt = "◉ 전투 감지 켜짐" if det_ok else ("○ 전투 감지 꺼짐" if not dc["enabled"] else "○ 전투 감지 (영역 미설정)")
-        o_txt = "◉ 전리품 인식 켜짐" if ocr_ok else ("○ 전리품 인식 꺼짐" if not lc["enabled"] else "○ 전리품 인식 (영역 미설정)")
-        if not getattr(self, "_menu_has_status", False):
-            m.insert_separator(0)
-            m.insert_command(0, label="", command=self.toggle_ocr)
-            m.insert_command(0, label="", command=self.toggle_detect)
-            self._menu_has_status = True
-        m.entryconfig(0, label=d_txt + "   (눌러서 켜기/끄기)")
-        m.entryconfig(1, label=o_txt + "   (눌러서 켜기/끄기)")
         x, y = self.root.winfo_pointerxy()
-        m.tk_popup(x, y)
+        self.menu.tk_popup(x, y)
 
     def _battle_menu(self, e):
         m = tk.Menu(self.root, tearoff=0)
@@ -2158,8 +2144,37 @@ class App:
         v_k = tk.StringVar(value=self.db.kind(name))
         kb = tk.Frame(w, bg=BG)
         kb.grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        lb_yuk = tk.Label(w, text="", bg=BG, fg=DIM, font=F(8))
+        lb_yuk.grid(row=5, column=0, columnspan=3, sticky="w")
+        orig = {"kind": v_k.get(), "price": it["price"]}
+
+        def kind_changed():
+            if v_k.get() == "육의전":                   # 육의전으로 바꾸면 거타 청룡 최저가를 받아와서 단가에 넣음
+                lb_yuk.config(text="거타 청룡 육의전 최저가 조회 중…", fg=SUB)
+                tok = object()
+                w._yuk_tok = tok
+
+                def work():
+                    from market import yuk_price
+                    price, err = yuk_price(name)
+
+                    def done():
+                        if not w.winfo_exists() or getattr(w, "_yuk_tok", None) is not tok or v_k.get() != "육의전":
+                            return
+                        if price:
+                            v_p.set(f"{price:,}")
+                            lb_yuk.config(text=f"거타 청룡 육의전 최저가 {price:,}원 ({time.strftime('%H:%M')} 기준)", fg=YUK)
+                        else:
+                            lb_yuk.config(text="거타에 매물이 없거나 조회 실패 — 단가를 직접 입력해 주세요", fg=RED)
+                    self.root.after(0, done)
+                threading.Thread(target=work, daemon=True).start()
+            else:
+                w._yuk_tok = None
+                if orig["kind"] == "상재":                  # 원래 상재였으면 원래 단가로 되돌림
+                    v_p.set(f"{orig['price']:,}")
+                lb_yuk.config(text="")
         for k, col in (("상재", GOLD), ("육의전", YUK)):
-            tk.Radiobutton(kb, text=k, value=k, variable=v_k, bg=BG, fg=col, selectcolor=PANEL,
+            tk.Radiobutton(kb, text=k, value=k, variable=v_k, bg=BG, fg=col, selectcolor=PANEL, command=kind_changed,
                            activebackground=BG, activeforeground=col, font=F(9, True)).pack(side="left", padx=(0, 6))
         tot = tk.Label(w, text="", bg=BG, fg=DIM, font=F(9))
         tot.grid(row=4, column=0, columnspan=3, sticky="w", pady=(4, 0))
@@ -2205,7 +2220,7 @@ class App:
                 self.refresh_loot_list()
             w.destroy()
         bb = tk.Frame(w, bg=BG)
-        bb.grid(row=5, column=0, columnspan=3, sticky="we", pady=(10, 0))
+        bb.grid(row=7, column=0, columnspan=3, sticky="we", pady=(10, 0))
         self._btn(bb, "저장 (Enter)", save)
         self._btn(bb, "이 전리품 삭제", delete)
         self._btn(bb, "닫기", w.destroy, side="right")
