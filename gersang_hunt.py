@@ -394,115 +394,122 @@ class App:
         return box, num, unit
 
     def _build(self):
-        """골드 프리미엄 배치 (v0.16)
-        ┌ 윗줄 버튼 ───────────────────────────────┐
-        │ 사냥 경과 시간 │    누적 수익(크게)    │ 완료 전투 · 평균 │
-        ├──────────── 획득 전리품 (장부형 2열) ─────────────┤
-        └ 아랫줄 버튼 ─────────────────────────────┘"""
-        LINE = "#4a3f26"                                   # 금빛 구분선
-        outer = tk.Frame(self.root, bg=PANEL, padx=10, pady=4, highlightthickness=1, highlightbackground="#5a4c2c")
+        """골드 프리미엄 배치 (시안 3번 그대로)
+        둥근 창 · 한 가지 바탕색 · 금빛 테두리/구분선 · 버튼은 글자만
+        ┌ 클라 · 거상 위치 고정 · 달력 · 사냥터 · 리포트          투명도 · 맨 위 ┐
+        │ 사냥 경과 시간        누적 수익(정가운데, 크게)        완료 전투 · 평균 │
+        │ 파티 묶음                 획득 전리품                      9종 · 17개 │
+        │ (장부형 2열)                                                          │
+        └ ● 전투감지 ● 전리품인식 전리품 기록 상태     저장·초기화 업데이트 설정 × ┘"""
+        LINE = "#4a3f26"
+        self.root.configure(bg=BG)
+        outer = tk.Frame(self.root, bg=BG, padx=12, pady=6, highlightthickness=1, highlightbackground="#5a4c2c")
         outer.pack(fill="both", expand=True)
+        self._outer = outer
         self._draggable(outer)
         outer.columnconfigure(0, weight=1)
-        outer.rowconfigure(2, weight=1)
 
-        hero = tk.Frame(outer, bg=PANEL)
-        hero.grid(row=0, column=0, sticky="ew", pady=(2, 4))
-        hero.columnconfigure(0, weight=1, uniform="side")
-        hero.columnconfigure(1, weight=2)
-        hero.columnconfigure(2, weight=1, uniform="side")
+        # ── 윗줄 버튼 (글자만)
+        topbar = tk.Frame(outer, bg=BG)
+        topbar.grid(row=0, column=0, sticky="ew")
+        self.bt_clients = self._tbtn(topbar, f"클라 {len(self.sessions)}", lambda: self.open_clients_menu(self.bt_clients))
+        self._tbtn(topbar, "거상 위치 고정", self.open_pos_window)
+        self._tbtn(topbar, "▦ 달력", self.open_calendar)
+        self.bt_place = self._tbtn(topbar, "", lambda: self.open_place_menu(self.bt_place))
+        self._paint_place_btn()
+        self._tbtn(topbar, "리포트", self.save_report)
+        self.bt_top = self._tbtn(topbar, "", self.set_topmost, side="right")
+        self._paint_top_btn()
+        self.bt_opacity = self._tbtn(topbar, "◐ 투명도", lambda: self.open_opacity_menu(self.bt_opacity), side="right")
+        self._draggable(topbar)
+        tk.Frame(outer, bg=LINE, height=1).grid(row=1, column=0, sticky="ew", pady=(4, 0))
+
+        # ── 숫자 줄: 가운데 누적 수익은 창의 정가운데 (양옆은 따로 띄움)
+        hero = tk.Frame(outer, bg=BG, height=100)
+        hero.grid(row=2, column=0, sticky="ew")
+        hero.grid_propagate(False)
+        hero.pack_propagate(False)
         self._draggable(hero)
 
-        # 왼쪽: 사냥 경과 시간
-        left = tk.Frame(hero, bg=PANEL)
-        left.grid(row=0, column=0, sticky="nsew")
-        tk.Label(left, text="사냥 경과 시간", bg=PANEL, fg=SUB, font=F(9)).pack()
-        self.lb_time = tk.Label(left, text="00:00:00", bg=PANEL, fg=TEXT, font=F(17, True))
+        left = tk.Frame(hero, bg=BG)
+        left.place(relx=0.11, rely=0.5, anchor="center")
+        tk.Label(left, text="사냥 경과 시간", bg=BG, fg=SUB, font=F(9)).pack()
+        self.lb_time = tk.Label(left, text="00:00:00", bg=BG, fg=TEXT, font=F(17, True))
         self.lb_time.pack()
-        side = tk.Frame(left, bg=PANEL)
-        side.pack()
-        self.lb_btime = self._kv(side, "전투")
-        self.lb_ntime = self._kv(side, "비전투")
-        self.lb_clock = tk.Label(left, text=" ", bg=PANEL, fg=DIM, font=F(8))
+        self.lb_clock = tk.Label(left, text=" ", bg=BG, fg=DIM, font=F(8))
         self.lb_clock.pack()
-        self._draggable(left, *left.winfo_children(), side)
+        self.lb_btime = tk.Label(left, text="", bg=BG)    # (값만 보관: 마우스를 올리면 아래 줄에 전투/비전투 시간)
+        self.lb_ntime = tk.Label(left, text="", bg=BG)
+        self._show_bt = False
+        for w in (left, self.lb_time, self.lb_clock):
+            w.bind("<Enter>", lambda e: setattr(self, "_show_bt", True), add="+")
+            w.bind("<Leave>", lambda e: setattr(self, "_show_bt", False), add="+")
+        self._draggable(left, *left.winfo_children())
 
-        # 가운데: 누적 수익 (주인공)
-        mid = tk.Frame(hero, bg=PANEL)
-        mid.grid(row=0, column=1, sticky="nsew")
-        tk.Label(mid, text="누적 수익", bg=PANEL, fg=SUB, font=F(9)).pack()
-        row = tk.Frame(mid, bg=PANEL)
+        mid = tk.Frame(hero, bg=BG)
+        mid.place(relx=0.5, rely=0.5, anchor="center")
+        tk.Label(mid, text="누적 수익", bg=BG, fg=SUB, font=F(9)).pack()
+        row = tk.Frame(mid, bg=BG)
         row.pack()
-        box, self.lb_profit, self.lb_profit_u = self._bignum(row, size=26, unit_size=12, color=GOLD)
-        self.lb_profit.config(font=F(26, True))
-        self.lb_profit_u.config(fg=GOLD, font=F(12, True))
-        box.pack(side="left")
-        self.lb_profit_delta = tk.Label(row, text="", bg=PANEL, fg=GREEN, font=F(8), width=9, anchor="w")
-        self.lb_profit_delta.pack(side="left", padx=(6, 0))
-        split = tk.Frame(mid, bg=PANEL)
+        self.lb_profit = tk.Label(row, text="0", bg=BG, fg=GOLD, font=F(28, True))
+        self.lb_profit.pack(side="left")
+        self.lb_profit_u = tk.Label(row, text="", bg=BG, fg=GOLD, font=F(28, True))
+        self.lb_profit_u.pack(side="left")
+        split = tk.Frame(mid, bg=BG)
         split.pack()
-        self.lb_sang = tk.Label(split, text="상재 0", bg=PANEL, fg=GOLD, font=F(8))
-        self.lb_yuk = tk.Label(split, text="육의전 0", bg=PANEL, fg=YUK, font=F(8))
+        self.lb_sang = tk.Label(split, text="상재 0", bg=BG, fg=DIM, font=F(8))
+        self.lb_yuk = tk.Label(split, text="육의전 0", bg=BG, fg=DIM, font=F(8))
         self.lb_sang.pack(side="left")
-        tk.Label(split, text="·", bg=PANEL, fg=DIM, font=F(8)).pack(side="left", padx=4)
+        tk.Label(split, text="   ·   ", bg=BG, fg=DIM, font=F(8)).pack(side="left")
         self.lb_yuk.pack(side="left")
-        tk.Label(split, text="·", bg=PANEL, fg=DIM, font=F(8)).pack(side="left", padx=4)
-        self.lb_profit_sub = tk.Label(split, text=" ", bg=PANEL, fg=RED, font=F(8))
+        tk.Label(split, text="   ·   ", bg=BG, fg=DIM, font=F(8)).pack(side="left")
+        self.lb_profit_sub = tk.Label(split, text=" ", bg=BG, fg=DIM, font=F(8))
         self.lb_profit_sub.pack(side="left")
-        self._draggable(mid, row, split, self.lb_profit_delta, self.lb_sang, self.lb_yuk)
+        self.lb_profit_delta = tk.Label(hero, text="", bg=BG, fg=GREEN, font=F(9, True))   # +증가분 (가운데를 밀지 않게 따로)
+        self.lb_profit_delta.place(relx=0.5, x=118, rely=0.5, anchor="w")
+        self._draggable(mid, row, split, self.lb_profit, self.lb_profit_u, self.lb_sang, self.lb_yuk, self.lb_profit_delta)
 
-        # 오른쪽: 완료 전투 · 평균 전투 시간
-        right = tk.Frame(hero, bg=PANEL)
-        right.grid(row=0, column=2, sticky="nsew")
-        tk.Label(right, text="완료 전투 · 평균", bg=PANEL, fg=SUB, font=F(9)).pack()
-        rr = tk.Frame(right, bg=PANEL)
-        rr.pack()
-        b1, self.lb_battles, u1 = self._bignum(rr, size=17)
-        self.lb_battles.config(font=F(17, True))
-        u1.config(text="회")
-        b1.pack(side="left")
-        tk.Label(rr, text="·", bg=PANEL, fg=DIM, font=F(14, True)).pack(side="left", padx=6)
-        b2, self.lb_avg, u2 = self._bignum(rr, size=17)
-        self.lb_avg.config(font=F(17, True))
-        u2.config(text="초")
-        b2.pack(side="left")
-        subs = tk.Frame(right, bg=PANEL)
-        subs.pack()
-        self.lb_battles_sub = tk.Label(subs, text=" ", bg=PANEL, fg=DIM, font=F(8))
-        self.lb_battles_sub.pack(side="left")
-        self.lb_avg_sub = tk.Label(subs, text=" ", bg=PANEL, fg=DIM, font=F(8))
-        self.lb_avg_sub.pack(side="left", padx=(6, 0))
-        for w in (right, rr, self.lb_battles):
+        right = tk.Frame(hero, bg=BG)
+        right.place(relx=0.89, rely=0.5, anchor="center")
+        tk.Label(right, text="완료 전투 · 평균", bg=BG, fg=SUB, font=F(9)).pack()
+        self.lb_right = tk.Label(right, text="0회 · 0초", bg=BG, fg=TEXT, font=F(17, True))
+        self.lb_right.pack()
+        self.lb_battles_sub = tk.Label(right, text=" ", bg=BG, fg=DIM, font=F(8))
+        self.lb_battles_sub.pack()
+        self.lb_battles = tk.Label(right, text="0", bg=BG)   # (값만 보관)
+        self.lb_avg = tk.Label(right, text="0", bg=BG)
+        self.lb_avg_sub = tk.Label(right, text="", bg=BG)
+        for w in (right, self.lb_right):
             w.bind("<Button-3>", self._battle_menu)
-        self._draggable(right, rr, subs)
+        self._draggable(right, *right.winfo_children())
+        tk.Frame(outer, bg=LINE, height=1).grid(row=3, column=0, sticky="ew")
 
-        tk.Frame(outer, bg=LINE, height=1).grid(row=1, column=0, sticky="ew")
-
-        # 획득 전리품 (장부형 2열)
-        p = tk.Frame(outer, bg=PANEL)
-        p.grid(row=2, column=0, sticky="nsew")
+        # ── 획득 전리품
+        p = tk.Frame(outer, bg=BG)
+        p.grid(row=4, column=0, sticky="nsew")
+        outer.rowconfigure(4, weight=1)
         self._draggable(p)
-        head = tk.Frame(p, bg=PANEL)
-        head.pack(fill="x", pady=(4, 0))
-        lt = tk.Label(head, text="획득 전리품", bg=PANEL, fg=GOLD, font=F(10, True))
-        lt.place(relx=0.5, rely=0.5, anchor="center")     # 제목은 가운데
+        head = tk.Frame(p, bg=BG)
+        head.pack(fill="x", pady=(5, 0))
+        lt = tk.Label(head, text="획득 전리품", bg=BG, fg=GOLD, font=F(10, True))
+        lt.place(relx=0.5, rely=0.5, anchor="center")
         self._draggable(lt)
         self.v_party = tk.BooleanVar(value=bool(self.settings.get("party")))
         tk.Checkbutton(head, text="파티 묶음", variable=self.v_party, command=self.toggle_party,
-                       bg=PANEL, fg=SUB, selectcolor=CHIP, activebackground=PANEL, activeforeground=TEXT,
-                       font=F(8), cursor="hand2").pack(side="left")
-        self.dot = tk.Canvas(head, width=10, height=10, bg=PANEL, highlightthickness=0)
+                       bg=BG, fg=DIM, selectcolor=PANEL, activebackground=BG, activeforeground=TEXT,
+                       font=F(8), cursor="hand2", bd=0, highlightthickness=0).pack(side="left")
+        self.dot = tk.Canvas(head, width=10, height=10, bg=BG, highlightthickness=0)
         self.dot_id = self.dot.create_oval(1, 1, 9, 9, fill=DIM, outline="")
         self.dot.pack(side="left")
-        sumf = tk.Frame(head, bg=PANEL)                    # 오른쪽: 9종 · 17개 · 합계 1,652만
+        sumf = tk.Frame(head, bg=BG)
         sumf.pack(side="right")
-        self.lb_loot_sum = tk.Label(sumf, text="", bg=PANEL, fg=DIM, font=F(8))
+        self.lb_loot_sum = tk.Label(sumf, text="", bg=BG, fg=DIM, font=F(8))
         self.lb_loot_sum.pack(side="left")
-        self.lb_loot_total = tk.Label(sumf, text="", bg=PANEL, fg=GOLD, font=F(9, True))
+        self.lb_loot_total = tk.Label(sumf, text="", bg=BG, fg=GOLD, font=F(8, True))
         self.lb_loot_total.pack(side="left")
         self._draggable(head)
-        self.chips = tk.Frame(p, bg=PANEL, height=40)
-        self.chips.pack(fill="both", expand=True, pady=(3, 4))
+        self.chips = tk.Frame(p, bg=BG, height=40)
+        self.chips.pack(fill="both", expand=True, pady=(4, 4))
         self.chips.bind("<Configure>", lambda e: self._layout_chips())
         self.chips.bind("<MouseWheel>", self._chip_wheel)
         self._draggable(self.chips)
@@ -510,46 +517,69 @@ class App:
         self._rows_drawn = None
         self._chip_sig = None
 
-        # 하단 버튼 바
-        bar = tk.Frame(self.root, bg=BG)               # 버튼 한 줄 (창을 줄여도 잘리지 않게 맨 아래 먼저 배치)
-        bar.pack(side="bottom", fill="x", padx=4, pady=(0, 4))
-        # 왼쪽부터: 전투감지 · 전리품인식 · 전리품 획득 목록
-        self.lamp_det = self._lamp(bar, "전투감지", self.toggle_detect)       # 켜짐 초록불 / 꺼짐 빨간불 (눌러서 켜기·끄기)
+        # ── 알림 줄 (알림 있을 때만)
+        self.notice_row = tk.Frame(outer, bg=BG)
+        self.lb_notice = tk.Label(self.notice_row, text="", bg=BG, fg=GOLD, font=F(8))
+        self.lb_notice.pack(side="left")
+        self._draggable(self.notice_row, self.lb_notice)
+
+        # ── 아랫줄 버튼 (글자만)
+        tk.Frame(outer, bg=LINE, height=1).grid(row=6, column=0, sticky="ew")
+        bar = tk.Frame(outer, bg=BG)
+        bar.grid(row=7, column=0, sticky="ew", pady=(4, 0))
+        self.lamp_det = self._lamp(bar, "전투감지", self.toggle_detect)
         self.lamp_ocr = self._lamp(bar, "전리품인식", self.toggle_ocr)
-        self._btn(bar, "▤ 전리품 기록", self.open_loot_list)
+        self._tbtn(bar, "전리품 기록", self.open_loot_list, fg=GREEN)
         self.lb_ocr_state = tk.Label(bar, text="", bg=BG, fg=DIM, font=F(8), anchor="w", cursor="hand2")
-        self.lb_ocr_state.pack(side="left", padx=(4, 6))       # 전리품 인식 상태 (눌러서 설정)
+        self.lb_ocr_state.pack(side="left", padx=(4, 6))
         self.lb_ocr_state.bind("<Button-1>", lambda e: self.open_ocr_settings())
-        # 오른쪽부터: ✕ · 설정 · 업데이트 · 저장·초기화
-        self._btn(bar, "✕", self.hide_to_tray, side="right", fg=SUB)   # 끄지 않고 트레이로 (완전 종료는 트레이 메뉴·설정 메뉴)
-        self._btn(bar, "⚙ 설정", self.open_menu, side="right")
-        self.bt_check = self._btn(bar, "⟳ 업데이트", self.check_update_now, side="right", fg=GOLD)
+        self._tbtn(bar, "×", self.hide_to_tray, side="right", fg=SUB)
+        self._tbtn(bar, "설정", self.open_menu, side="right", fg=SUB)
+        self.bt_check = self._tbtn(bar, "업데이트", self.check_update_now, side="right", fg=GOLD)
         self.bt_update = self._btn(bar, "", self.start_update, side="right", fg=BG)
-        self._btn(bar, "↺ 저장·초기화", self.reset_session, side="right")
         self.bt_update.config(bg=GOLD)
         self.bt_update.bind("<Leave>", lambda e: self.bt_update.config(bg=GOLD))
         self.bt_update.pack_forget()
-        self.notice_row = tk.Frame(self.root, bg=BG)     # 알림 줄: 알림이 있을 때만 보임
-        self.lb_notice = tk.Label(self.notice_row, text="", bg=BG, fg=GOLD, font=F(8))
-        self.lb_notice.pack(side="left", padx=6)
-        self._draggable(bar, self.notice_row, self.lb_notice)
-        # 윗줄 버튼: 왼쪽 클라 수 · 창 위치 고정 · 달력 / 오른쪽 맨 위에 표시 · 투명도·바탕색
-        topbar = tk.Frame(self.root, bg=BG)
-        topbar.pack(side="top", fill="x", padx=4, pady=(4, 0))
-        self.bt_clients = self._btn(topbar, f"클라 {len(self.sessions)}개 ▾", lambda: self.open_clients_menu(self.bt_clients))
-        self._btn(topbar, "⊞ 거상 위치 고정", self.open_pos_window)
-        self._btn(topbar, "▦ 달력", self.open_calendar)
-        self.bt_place = self._btn(topbar, "", lambda: self.open_place_menu(self.bt_place))
-        self._paint_place_btn()
-        self._btn(topbar, "▣ 리포트", self.save_report)
-        self.bt_top = self._btn(topbar, "", self.set_topmost, side="right")
-        self._paint_top_btn()
-        self.bt_opacity = self._btn(topbar, "◐ 투명도·색 ▾", lambda: self.open_opacity_menu(self.bt_opacity), side="right")
-        self._draggable(topbar)
-        outer.pack_forget()                               # 버튼 줄을 먼저 두고 나머지 공간을 칸들이 채우게
-        outer.pack(fill="both", expand=True)
-        self._outer = outer
+        self._tbtn(bar, "저장·초기화", self.reset_session, side="right", fg=SUB)
+        self._draggable(bar)
         self._add_resize_grips()
+        self.root.after(200, self._round_corners)
+        self.root.bind("<Configure>", lambda e: self._round_corners() if e.widget is self.root else None, add="+")
+
+    def _tbtn(self, parent, text, cmd, side="left", fg=None):
+        """글자만 있는 버튼 (마우스를 올리면 금색)"""
+        fg = fg or SUB
+        b = tk.Label(parent, text=text, bg=BG, fg=fg, font=F(9), padx=6, pady=1, cursor="hand2")
+        b.pack(side=side)
+        b.bind("<Button-1>", lambda e: cmd())
+        b.bind("<Enter>", lambda e: b.config(fg=GOLD))
+        b.bind("<Leave>", lambda e: b.config(fg=b._fg))
+        b._fg = fg
+        return b
+
+    def _round_corners(self):
+        """창 모서리를 둥글게: Windows 11 은 기본 기능, 그 외엔 둥근 영역으로 잘라냄"""
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            hwnd = int(self.root.wm_frame(), 16) or self.root.winfo_id()
+            if not getattr(self, "_dwm_round_tried", False):
+                self._dwm_round_tried = True
+                pref = ctypes.c_int(2)                   # DWMWCP_ROUND
+                ok = ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 33, ctypes.byref(pref),
+                                                                ctypes.sizeof(pref)) == 0
+                self._dwm_round = ok
+            if getattr(self, "_dwm_round", False):
+                return
+            w, h = self.root.winfo_width(), self.root.winfo_height()
+            if (w, h) == getattr(self, "_rgn_size", None) or w < 10:
+                return
+            self._rgn_size = (w, h)
+            rgn = ctypes.windll.gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, 18, 18)
+            ctypes.windll.user32.SetWindowRgn(ctypes.c_void_p(hwnd), rgn, True)
+        except Exception:
+            pass
 
     def _kv(self, parent, key):
         r = tk.Frame(parent, bg=PANEL)
@@ -570,23 +600,23 @@ class App:
         return b
 
     def _lamp(self, parent, text, cmd):
-        f = tk.Frame(parent, bg=CHIP, cursor="hand2")
-        f.pack(side="left", padx=(0, 3))
-        dot = tk.Label(f, text="●", bg=CHIP, fg=RED, font=F(9), padx=0)
-        dot.pack(side="left", padx=(6, 2))
-        lb = tk.Label(f, text=text, bg=CHIP, fg=TEXT, font=F(8), pady=2)
-        lb.pack(side="left", padx=(0, 6))
+        f = tk.Frame(parent, bg=BG, cursor="hand2")
+        f.pack(side="left", padx=(0, 4))
+        dot = tk.Label(f, text="●", bg=BG, fg=RED, font=F(9), padx=0)
+        dot.pack(side="left", padx=(0, 2))
+        lb = tk.Label(f, text=text, bg=BG, fg=GREEN, font=F(9))
+        lb.pack(side="left")
         for wdg in (f, dot, lb):
             wdg.bind("<Button-1>", lambda e: cmd())
-            wdg.bind("<Enter>", lambda e: [x.config(bg="#3d424d") for x in (f, dot, lb)])
-            wdg.bind("<Leave>", lambda e: [x.config(bg=CHIP) for x in (f, dot, lb)])
+            wdg.bind("<Enter>", lambda e: lb.config(fg=GOLD))
+            wdg.bind("<Leave>", lambda e: lb.config(fg=(GREEN if dot.cget("fg") == GREEN else SUB)))
         return dot, lb
 
     def _set_lamp(self, lamp, on, text):
         dot, lb = lamp
         if dot.cget("fg") != (GREEN if on else RED) or lb.cget("text") != text:
             dot.config(fg=GREEN if on else RED)
-            lb.config(text=text)
+            lb.config(text=text, fg=GREEN if on else SUB)
 
     # ------------------------------------------------------------ 작업표시줄
     def show_in_taskbar(self):
@@ -998,7 +1028,8 @@ class App:
 
     def _paint_top_btn(self):
         on = self.settings.get("top_mode", "game") != "off"
-        self.bt_top.config(text=("☑ 맨 위에 표시" if on else "☐ 맨 위에 표시"), fg=(TEXT if on else SUB))
+        self.bt_top.config(text=("☑ 맨 위" if on else "☐ 맨 위"), fg=(TEXT if on else SUB))
+        self.bt_top._fg = TEXT if on else SUB
 
     def _popup_under(self, widget, menu):
         menu.tk_popup(widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height())
@@ -1021,7 +1052,7 @@ class App:
         cl = tk.Menu(self.root, tearoff=0)
         for n in (1, 2, 3):
             cl.add_command(label=("● " if n == len(self.sessions) else "○ ") + f"{n}개",
-                           command=lambda n=n: (self.set_clients(n), self.bt_clients.config(text=f"클라 {n}개 ▾")))
+                           command=lambda n=n: (self.set_clients(n), self.bt_clients.config(text=f"클라 {n}")))
         self._popup_under(widget, cl)
 
     def apply_top(self):
@@ -1480,7 +1511,8 @@ class App:
     # ------------------------------------------------------------ 사냥터 (대표 몬스터 이름, 달력에만 표시)
     def _paint_place_btn(self):
         pl = self.settings.get("hunt_place") or ""
-        self.bt_place.config(text=f"◎ 사냥터: {pl}" if pl else "◎ 사냥터 입력", fg=(TEXT if pl else SUB))
+        self.bt_place.config(text=f"사냥터 {pl}" if pl else "사냥터 입력", fg=(TEXT if pl else SUB))
+        self.bt_place._fg = TEXT if pl else SUB
 
     def open_place_menu(self, widget):
         m = tk.Menu(self.root, tearoff=0)
@@ -2446,12 +2478,12 @@ class App:
     def notice(self, text, ms=12000):
         self.lb_notice.config(text=text)
         if text and not self.notice_row.winfo_ismapped():
-            self.notice_row.pack(side="bottom", fill="x", before=self._outer)   # 버튼 줄 바로 위
+            self.notice_row.grid(row=5, column=0, sticky="ew", pady=(0, 2))   # 아랫줄 버튼 바로 위
         if ms:
             def clear():
                 if self.lb_notice.cget("text") == text:
                     self.lb_notice.config(text="")
-                    self.notice_row.pack_forget()
+                    self.notice_row.grid_forget()
             self.root.after(ms, clear)
 
     def schedule_update_check(self):
@@ -2611,9 +2643,17 @@ class App:
         self.lb_time.config(text=fmt_hms(s.elapsed()), fg=TEXT if s.running else DIM)
         self.lb_btime.config(text=fmt_hms(s.battle_time()), fg=RED if s.battle_active else TEXT)
         self.lb_ntime.config(text=fmt_hms(s.nonbattle_time()))
-        st = (s.started_at or "")[11:] or "--:--:--"
-        en = "진행 중" if s.running else ((s.ended_at or "")[11:] or "--:--:--")
-        self.lb_clock.config(text=f"시작 {st}   ·   종료 {en}")
+        st = (s.started_at or "")[11:16]
+        en = (s.ended_at or "")[11:16]
+        if not st:
+            clk = "시작 전"
+        elif s.running:
+            clk = f"{st} 시작"
+        else:
+            clk = f"{st} 시작 · {en} 멈춤" if en else f"{st} 시작"
+        if self._show_bt:
+            clk = f"전투 {fmt_hms(s.battle_time())} · 비전투 {fmt_hms(s.nonbattle_time())}"
+        self.lb_clock.config(text=clk)
         dc = self.settings["detect"]
         lc = self.settings["loot_ocr"]
         det_ok = dc["enabled"] and self.get_detector(self.cur).ready()
@@ -2633,6 +2673,11 @@ class App:
             else:
                 self.lb_battles_sub.config(text="대기" if s.running else "일시정지", fg=DIM)
         self.lb_avg.config(text=f"{s.avg_battle():.2f}")
+        a = s.avg_battle()
+        at = f"{int(a // 60)}:{int(a % 60):02d}" if a >= 60 else f"{a:.1f}초"
+        rt = f"{s.battles}회 · {at}"
+        if self.lb_right.cget("text") != rt:
+            self.lb_right.config(text=rt)
         self.lb_avg_sub.config(text=f"최근 {s.last_battle:.2f}초" if s.battles else " ")
         self._update_profit_display(s)
         self.lb_profit_sub.config(text=self._per_hour_text(s))
@@ -2766,7 +2811,7 @@ class App:
                     w.destroy()
             self._chip_widgets = []
             if not rows:
-                lb = tk.Label(self.chips, text="전리품 없음", bg=PANEL, fg=DIM, font=F(8))
+                lb = tk.Label(self.chips, text="전리품 없음", bg=BG, fg=DIM, font=F(8))
                 lb.place(x=0, y=0)
                 self._chip_widgets.append(lb)
             else:
@@ -2774,9 +2819,9 @@ class App:
                 fn, fv, fu, fb = F(9), F(9, True), F(7), F(7, True)
                 mn = tkfont.Font(font=fn)
                 cw = (width - GX) // 2
-                shade = "#2a2e36"
+                shade = PANEL
                 for idx, (name, qty, unit, kc, notrade) in enumerate(rows):
-                    c = tk.Canvas(self.chips, width=cw, height=RH, bg=PANEL, highlightthickness=0, cursor="hand2")
+                    c = tk.Canvas(self.chips, width=cw, height=RH, bg=BG, highlightthickness=0, cursor="hand2")
                     if (idx // 2) % 2 == 0:              # 한 줄 걸러 옅은 바탕 (두 열 같이)
                         c.create_rectangle(0, 1, cw, RH - 1, fill=shade, outline="")
                     c.create_oval(7, RH / 2 - 3, 13, RH / 2 + 3, fill=kc, outline="")
