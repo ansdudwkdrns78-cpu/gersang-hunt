@@ -2364,7 +2364,7 @@ class App:
                             if dbg:
                                 self.ocr_debug(i, f"  [글자] {ln}  → {why}")
                             if r:
-                                fz.add_text(now, r[0], text_conf(why), ln)
+                                self._fuse_emit(i, fz.add_text(now, r[0], text_conf(why), ln), xdedup, dbg)
                         new = []
                         self._loot_image_step(i, lc, img_trackers, xdedup, dbg, lines, parser, fz)
                         self._fuse_emit(i, fz.flush(time.monotonic()), xdedup, dbg)
