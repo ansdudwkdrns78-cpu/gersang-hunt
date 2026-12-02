@@ -789,6 +789,8 @@ class App:
                       state="disabled")
         m.add_command(label="사냥 기록 열기 (hunt_log.csv)", command=lambda: self._open(P_LOG))
         m.add_command(label="프로그램 데이터 폴더 열기", command=lambda: self._open(DATA))
+        m.add_command(label="사냥 기록 파일 열기 (저장·초기화 기록)", command=lambda: self._open(P_LOG) if os.path.exists(P_LOG)
+                      else self.notice("아직 저장한 사냥 기록이 없어요", ms=4000))
         m.add_command(label="사냥 리포트 폴더 열기", command=lambda: (os.makedirs(os.path.join(DATA, "리포트"), exist_ok=True),
                                                                    self._open(os.path.join(DATA, "리포트"))))
         m.add_command(label="전투 감지 설정…", command=self.open_detect_settings)
@@ -1201,18 +1203,49 @@ class App:
             self.refresh_loot_list()
 
     def reset_session(self):
-        s = self.s
+        """저장·초기화: 파티 묶음이 켜져 있으면 모든 클라, 아니면 지금 클라"""
+        targets = list(self.sessions) if self.party_on() else [self.s]
+        who = "모든 클라(파티 묶음)" if len(targets) > 1 else targets[0].name
+        total = sum(t.profit(self.db) for t in targets)
+        self.root.lift()
         ans = messagebox.askyesnocancel(
-            APP_NAME, f"[{s.name}] 기록을 초기화합니다.\n\n예: hunt_log.csv 에 저장 후 초기화\n"
+            APP_NAME, f"[{who}] 기록을 초기화합니다. (수익 {total:,}원)\n\n예: 사냥 기록에 저장한 뒤 초기화\n"
                       "아니오: 저장하지 않고 초기화", parent=self.root)
         if ans is None:
             return
+        saved, failed = 0, []
         if ans:
-            append_log(P_LOG, s, self.db)
-            self.ledger.hold(s, self.db)                # 달력 기입은 거상 종료·프로그램 종료 때 (그때까지 맡아 둠)
-        s.reset()
+            for t in targets:
+                if not (t.elapsed() > 0 or t.loot):
+                    continue
+                try:
+                    path = self._append_log_safe(t)
+                    self.ledger.hold(t, self.db)        # 달력 기입은 거상 종료·프로그램 종료 때 (그때까지 맡아 둠)
+                    saved += 1
+                except Exception as ex:
+                    failed.append(f"{t.name}: {ex}")
+        if failed:                                      # 저장에 실패하면 초기화하지 않음 (기록이 사라지지 않게)
+            messagebox.showerror(APP_NAME, "저장하지 못해서 초기화하지 않았어요.\n\n" + "\n".join(failed), parent=self.root)
+            return
+        for t in targets:
+            t.reset()
         self._chip_sig = None
         self.autosave(reschedule=False)
+        if ans and saved:
+            self.notice(f"저장 완료 · {fmt_money_short(total)} · 사냥 기록({os.path.basename(path)})에 남기고 초기화했어요"
+                        " — 달력에는 거상·프로그램 종료 때 기입", ms=10000)
+        if getattr(self, "cal_win", None) and self.cal_win.winfo_exists():
+            self._cal_draw()
+
+    def _append_log_safe(self, t):
+        """hunt_log.csv 가 엑셀 등에서 열려 있어 쓸 수 없으면 날짜 붙은 새 파일에 저장"""
+        try:
+            append_log(P_LOG, t, self.db)
+            return P_LOG
+        except PermissionError:
+            alt = os.path.join(DATA, time.strftime("hunt_log_%Y%m%d.csv"))
+            append_log(alt, t, self.db)
+            return alt
 
     def handle_hotkeys(self):
         try:
@@ -1847,6 +1880,10 @@ class App:
                           highlightthickness=(2 if is_today else 1))
                 num_col = RED if k == 0 else "#7fb3ff" if k == 6 else TEXT
                 cv.create_text(6, 4, text=str(dt.day), anchor="nw", fill=(num_col if inside else DIM), font=F(9, True))
+                pend = self.ledger.days.get("_pending") if is_today else None
+                if pend and pend.get("total") and inside:            # 저장했지만 아직 기입 전인 몫
+                    cv.create_text(CW - 5, CH - 4, text=f"+{fmt_money_short(pend['total'])} 대기", anchor="se",
+                                   fill=GREEN, font=F(7))
                 if d and inside:
                     pls = d.get("places") or []
                     cv.create_text(CW / 2, CH / 2 + (2 if pls else 7), text=fmt_money_short(total), fill=GOLD,
