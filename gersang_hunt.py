@@ -1848,6 +1848,7 @@ class App:
                     for ln in new:
                         r, why = parser.explain(ln)
                         if r and not xdedup.allow(i, char_of(ln), r[0], r[1], time.monotonic()):
+                            self.loot_q.put(("party_dup", i, None))
                             if dbg:
                                 self.ocr_debug(i, f"  [중복] {ln}  → 다른 클라에서 이미 센 같은 메시지 (파티원 메시지·겹친 창)")
                             continue
@@ -1936,6 +1937,18 @@ class App:
                     self.ocr_lines[i] = msg[2]
                 elif kind == "error":
                     self.ocr_lines[i] = [f"(오류) {msg[2]}"]
+                elif kind == "party_dup":            # 여러 클라에 같은 획득 메시지 = 같은 파티 → 파티 묶음 자동 켜기
+                    if not self.settings.get("party") and not self.settings.get("party_auto_done"):
+                        self.settings["party"] = True
+                        self.settings["party_auto_done"] = True
+                        try:
+                            self.v_party.set(True)
+                        except Exception:
+                            pass
+                        self._chip_sig = None
+                        self.save_settings()
+                        self.notice("여러 클라에 같은 획득 메시지가 보여서(같은 파티) '파티 묶음'을 켰어요 — 전리품·수익을 합쳐서 보여줘요",
+                                    ms=10000)
                 elif kind == "idle":
                     self.ocr_lines[i] = ["(전투 중이 아니라 쉬는 중 — 전투가 시작되면 읽기 시작해요)"]
                 elif kind == "loot" and i < len(self.sessions):

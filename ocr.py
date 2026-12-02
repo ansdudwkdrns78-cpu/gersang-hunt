@@ -311,9 +311,8 @@ class CrossDedup:
     def allow(self, client, char, item, qty, now):
         self.events = [e for e in self.events if now - e[0] <= self.window]
 
-        def same_char(a, b):
-            return not a or not b or sim(a, b) >= 0.5
-        same = [e for e in self.events if e[3] == item and e[4] == qty and same_char(e[2], char)]
+        # 캐릭터 이름은 글자 인식이 자주 깨져서(밤타저→밤E및) 비교하지 않음. 같은 클라 안의 개수로 여러 개를 구분
+        same = [e for e in self.events if e[3] == item and e[4] == qty]
         mine = sum(1 for e in same if e[1] == client) + 1
         counted = sum(1 for e in same if e[5])
         ok = mine > counted
