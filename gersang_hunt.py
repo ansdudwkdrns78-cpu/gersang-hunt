@@ -327,12 +327,15 @@ class App:
         if not self.settings.get("size_reset_340"):     # v3.4.0 배치 변경(윗줄 4칸) → 저장된 창 크기 한 번 초기화
             self.settings.pop("size", None)
             self.settings["size_reset_340"] = True
+        if not self.settings.get("size_reset_016"):     # v0.16 골드 배치 → 저장된 창 크기 한 번 초기화
+            self.settings.pop("size", None)
+            self.settings["size_reset_016"] = True
         size = self.settings.get("size")
-        self.root.minsize(560, 195)
+        self.root.minsize(620, 240)
         if size:
             self.root.geometry(f"{size[0]}x{size[1]}+{pos[0]}+{pos[1]}")
         else:
-            self.root.geometry(f"+{pos[0]}+{pos[1]}")
+            self.root.geometry(f"760x330+{pos[0]}+{pos[1]}")    # 기본 크기 (전리품 5줄 정도)
 
         self._build()
         self._build_menu()
@@ -389,117 +392,121 @@ class App:
         return box, num, unit
 
     def _build(self):
-        outer = tk.Frame(self.root, bg=BG, padx=4, pady=4)
+        """골드 프리미엄 배치 (v0.16)
+        ┌ 윗줄 버튼 ───────────────────────────────┐
+        │ 사냥 경과 시간 │    누적 수익(크게)    │ 완료 전투 · 평균 │
+        ├──────────── 획득 전리품 (장부형 2열) ─────────────┤
+        └ 아랫줄 버튼 ─────────────────────────────┘"""
+        LINE = "#4a3f26"                                   # 금빛 구분선
+        outer = tk.Frame(self.root, bg=PANEL, padx=10, pady=4, highlightthickness=1, highlightbackground="#5a4c2c")
         outer.pack(fill="both", expand=True)
         self._draggable(outer)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(2, weight=1)
 
-        # 배치 (v3.4.0)
-        #  윗줄 : 사냥 경과 시간 | 누적 수익 | 완료 전투 | 평균 전투 시간   ← 높이 같음
-        #  아랫줄: 획득 전리품 목록 (가로 전체)                               ← 전리품이 늘면 이 칸만 커짐
-        # 사냥 경과 시간
-        p = self._panel(outer, "사냥 경과 시간")
-        p.grid(row=0, column=0, sticky="nsew")
-        body = tk.Frame(p, bg=PANEL)
-        body.pack(expand=True)                     # 칸이 커져도 내용은 세로 가운데
-        self._draggable(body)
-        row = tk.Frame(body, bg=PANEL)
-        row.pack(fill="x", padx=6, pady=0)
-        self.lb_time = tk.Label(row, text="00:00:00", bg=PANEL, fg=TEXT, font=F(17))
-        self.lb_time.pack(side="left")
-        side = tk.Frame(row, bg=PANEL)
-        side.pack(side="left", padx=(8, 0))
+        hero = tk.Frame(outer, bg=PANEL)
+        hero.grid(row=0, column=0, sticky="ew", pady=(2, 4))
+        hero.columnconfigure(0, weight=1, uniform="side")
+        hero.columnconfigure(1, weight=2)
+        hero.columnconfigure(2, weight=1, uniform="side")
+        self._draggable(hero)
+
+        # 왼쪽: 사냥 경과 시간
+        left = tk.Frame(hero, bg=PANEL)
+        left.grid(row=0, column=0, sticky="nsew")
+        tk.Label(left, text="사냥 경과 시간", bg=PANEL, fg=SUB, font=F(9)).pack()
+        self.lb_time = tk.Label(left, text="00:00:00", bg=PANEL, fg=TEXT, font=F(17, True))
+        self.lb_time.pack()
+        side = tk.Frame(left, bg=PANEL)
+        side.pack()
         self.lb_btime = self._kv(side, "전투")
         self.lb_ntime = self._kv(side, "비전투")
-        self._draggable(row, self.lb_time, side)
-        self.lb_clock = tk.Label(body, text=" ", bg=PANEL, fg=SUB, font=F(8))
-        self.lb_clock.pack(pady=(0, 2))
-        self._draggable(self.lb_clock)
+        self.lb_clock = tk.Label(left, text=" ", bg=PANEL, fg=DIM, font=F(8))
+        self.lb_clock.pack()
+        self._draggable(left, *left.winfo_children(), side)
 
-        # 완료 전투 / 평균 전투 시간 (윗줄 3·4번째)
-        p1 = self._panel(outer, "완료 전투")
-        p2 = self._panel(outer, "평균 전투 시간")
-        p1.grid(row=0, column=2, sticky="nsew", padx=(4, 0))
-        p2.grid(row=0, column=3, sticky="nsew", padx=(4, 0))
-        b1, self.lb_battles, u1 = self._bignum(p1)
-        u1.config(text="회")
-        b1.pack(expand=True, anchor="s")
-        self.lb_battles_sub = tk.Label(p1, text=" ", bg=PANEL, fg=DIM, font=F(8))
-        self.lb_battles_sub.pack(expand=True, anchor="n", pady=(0, 2))
-        b2, self.lb_avg, u2 = self._bignum(p2)
-        u2.config(text="초")
-        b2.pack(expand=True, anchor="s")
-        self.lb_avg_sub = tk.Label(p2, text=" ", bg=PANEL, fg=DIM, font=F(8))
-        self.lb_avg_sub.pack(expand=True, anchor="n", pady=(0, 2))
-        for w in (p1, self.lb_battles):
-            w.bind("<Button-3>", self._battle_menu)
-
-        # 누적 수익 (윗줄 2번째)
-        p = self._panel(outer, "누적 수익")
-        p.grid(row=0, column=1, sticky="nsew", padx=(4, 0))
-        pbody = tk.Frame(p, bg=PANEL)
-        pbody.pack(expand=True)
-        self._draggable(pbody)
-        row = tk.Frame(pbody, bg=PANEL)
-        row.pack(pady=(0, 0))
-        ico = tk.Canvas(row, width=22, height=18, bg=PANEL, highlightthickness=0)
-        for i, (x, y) in enumerate([(1, 10), (9, 10), (5, 4)]):
-            ico.create_polygon(x, y + 6, x + 3, y, x + 13, y, x + 10, y + 6,
-                               fill=GOLD if i != 1 else "#d9a441", outline="#8a6a22")
-        ico.pack(side="left", padx=(0, 6))
-        box, self.lb_profit, self.lb_profit_u = self._bignum(row, size=16)
+        # 가운데: 누적 수익 (주인공)
+        mid = tk.Frame(hero, bg=PANEL)
+        mid.grid(row=0, column=1, sticky="nsew")
+        tk.Label(mid, text="누적 수익", bg=PANEL, fg=SUB, font=F(9)).pack()
+        row = tk.Frame(mid, bg=PANEL)
+        row.pack()
+        box, self.lb_profit, self.lb_profit_u = self._bignum(row, size=26, unit_size=12, color=GOLD)
+        self.lb_profit.config(font=F(26, True))
+        self.lb_profit_u.config(fg=GOLD, font=F(12, True))
         box.pack(side="left")
         self.lb_profit_delta = tk.Label(row, text="", bg=PANEL, fg=GREEN, font=F(8), width=9, anchor="w")
         self.lb_profit_delta.pack(side="left", padx=(6, 0))
-        self._draggable(self.lb_profit_delta)
-        split = tk.Frame(pbody, bg=PANEL)
-        split.pack(pady=(0, 2))
+        split = tk.Frame(mid, bg=PANEL)
+        split.pack()
         self.lb_sang = tk.Label(split, text="상재 0", bg=PANEL, fg=GOLD, font=F(8))
         self.lb_yuk = tk.Label(split, text="육의전 0", bg=PANEL, fg=YUK, font=F(8))
         self.lb_sang.pack(side="left")
-        tk.Label(split, text="·", bg=PANEL, fg=DIM, font=F(8)).pack(side="left", padx=3)
+        tk.Label(split, text="·", bg=PANEL, fg=DIM, font=F(8)).pack(side="left", padx=4)
         self.lb_yuk.pack(side="left")
-        self._draggable(split, self.lb_sang, self.lb_yuk)
-        tk.Label(split, text="·", bg=PANEL, fg=DIM, font=F(8)).pack(side="left", padx=3)
-        self.lb_profit_sub = tk.Label(split, text=" ", bg=PANEL, fg=RED, font=F(8))   # 상재·육의전과 같은 줄 (윗칸 높이 줄이기)
+        tk.Label(split, text="·", bg=PANEL, fg=DIM, font=F(8)).pack(side="left", padx=4)
+        self.lb_profit_sub = tk.Label(split, text=" ", bg=PANEL, fg=RED, font=F(8))
         self.lb_profit_sub.pack(side="left")
-        self._draggable(row, ico)
+        self._draggable(mid, row, split, self.lb_profit_delta, self.lb_sang, self.lb_yuk)
 
-        # 획득 전리품 목록 (아랫줄 전체)
-        p = self._panel(outer)
-        p.grid(row=1, column=0, columnspan=4, sticky="nsew", pady=(4, 0))
+        # 오른쪽: 완료 전투 · 평균 전투 시간
+        right = tk.Frame(hero, bg=PANEL)
+        right.grid(row=0, column=2, sticky="nsew")
+        tk.Label(right, text="완료 전투 · 평균", bg=PANEL, fg=SUB, font=F(9)).pack()
+        rr = tk.Frame(right, bg=PANEL)
+        rr.pack()
+        b1, self.lb_battles, u1 = self._bignum(rr, size=17)
+        self.lb_battles.config(font=F(17, True))
+        u1.config(text="회")
+        b1.pack(side="left")
+        tk.Label(rr, text="·", bg=PANEL, fg=DIM, font=F(14, True)).pack(side="left", padx=6)
+        b2, self.lb_avg, u2 = self._bignum(rr, size=17)
+        self.lb_avg.config(font=F(17, True))
+        u2.config(text="초")
+        b2.pack(side="left")
+        subs = tk.Frame(right, bg=PANEL)
+        subs.pack()
+        self.lb_battles_sub = tk.Label(subs, text=" ", bg=PANEL, fg=DIM, font=F(8))
+        self.lb_battles_sub.pack(side="left")
+        self.lb_avg_sub = tk.Label(subs, text=" ", bg=PANEL, fg=DIM, font=F(8))
+        self.lb_avg_sub.pack(side="left", padx=(6, 0))
+        for w in (right, rr, self.lb_battles):
+            w.bind("<Button-3>", self._battle_menu)
+        self._draggable(right, rr, subs)
+
+        tk.Frame(outer, bg=LINE, height=1).grid(row=1, column=0, sticky="ew")
+
+        # 획득 전리품 (장부형 2열)
+        p = tk.Frame(outer, bg=PANEL)
+        p.grid(row=2, column=0, sticky="nsew")
+        self._draggable(p)
         head = tk.Frame(p, bg=PANEL)
-        head.pack(fill="x", pady=(3, 0))
-        lt = tk.Label(head, text="획득 전리품 목록", bg=PANEL, fg=TEXT, font=F(9, True))
+        head.pack(fill="x", pady=(4, 0))
+        lt = tk.Label(head, text="획득 전리품", bg=PANEL, fg=GOLD, font=F(10, True))
         lt.place(relx=0.5, rely=0.5, anchor="center")     # 제목은 가운데
         self._draggable(lt)
         self.v_party = tk.BooleanVar(value=bool(self.settings.get("party")))
         tk.Checkbutton(head, text="파티 묶음", variable=self.v_party, command=self.toggle_party,
-                       bg=PANEL, fg=TEXT, selectcolor=CHIP, activebackground=PANEL, activeforeground=TEXT,
-                       font=F(8), cursor="hand2").pack(side="left", padx=6)
+                       bg=PANEL, fg=SUB, selectcolor=CHIP, activebackground=PANEL, activeforeground=TEXT,
+                       font=F(8), cursor="hand2").pack(side="left")
         self.dot = tk.Canvas(head, width=10, height=10, bg=PANEL, highlightthickness=0)
         self.dot_id = self.dot.create_oval(1, 1, 9, 9, fill=DIM, outline="")
         self.dot.pack(side="left")
         sumf = tk.Frame(head, bg=PANEL)                    # 오른쪽: 9종 · 17개 · 합계 1,652만
-        sumf.pack(side="right", padx=8)
-        self.lb_loot_sum = tk.Label(sumf, text="", bg=PANEL, fg=SUB, font=F(8))
+        sumf.pack(side="right")
+        self.lb_loot_sum = tk.Label(sumf, text="", bg=PANEL, fg=DIM, font=F(8))
         self.lb_loot_sum.pack(side="left")
         self.lb_loot_total = tk.Label(sumf, text="", bg=PANEL, fg=GOLD, font=F(9, True))
         self.lb_loot_total.pack(side="left")
         self._draggable(head)
         self.chips = tk.Frame(p, bg=PANEL, height=40)
-        self.chips.pack(fill="both", expand=True, padx=6, pady=(2, 5))
+        self.chips.pack(fill="both", expand=True, pady=(3, 4))
         self.chips.bind("<Configure>", lambda e: self._layout_chips())
         self.chips.bind("<MouseWheel>", self._chip_wheel)
         self._draggable(self.chips)
         self._chip_widgets = []
         self._rows_drawn = None
         self._chip_sig = None
-
-        # 창을 늘리고 줄이면 같은 비율로 (사냥 경과 시간·누적 수익 : 완료 전투·평균 = 3 : 2)
-        for col, (w, mn) in enumerate([(3, 200), (3, 170), (2, 92), (2, 100)]):
-            outer.columnconfigure(col, weight=w, minsize=mn)
-        outer.rowconfigure(0, weight=0)    # 윗줄은 내용 높이만큼
-        outer.rowconfigure(1, weight=1)    # 남는 높이는 전리품 칸이 사용
 
         # 하단 버튼 바
         bar = tk.Frame(self.root, bg=BG)               # 버튼 한 줄 (창을 줄여도 잘리지 않게 맨 아래 먼저 배치)
@@ -2527,7 +2534,7 @@ class App:
         shown_sang, shown_yuk = st["shown"]
         n, u = fmt_money(shown_sang + shown_yuk)
         rising = abs(sum(target) - (shown_sang + shown_yuk)) >= 1
-        self.lb_profit.config(text=n, fg=GREEN if rising else TEXT)
+        self.lb_profit.config(text=n, fg=GREEN if rising else GOLD)
         self.lb_profit_u.config(text=u)
         self.lb_sang.config(text=f"상재 {fmt_money_short(shown_sang)}")
         self.lb_yuk.config(text=f"육의전 {fmt_money_short(shown_yuk)}")
