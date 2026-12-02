@@ -345,6 +345,7 @@ class App:
         self.root.after(300, self.keep_on_screen)           # 저장된 위치가 화면 밖이면 안으로
         self.root.bind("<Configure>", self._remember_geom, add="+")   # 옮기거나 크기 바꿀 때마다 위치 기억
         threading.Thread(target=self.yuk_live_worker, daemon=True).start()   # 육의전 가격 실시간 반영
+        self.root.after(500, self.fix_item_table)
         self.root.after(20000, self.cleanup_data)                             # 오래된 기록 파일 정리
 
         self.hk_q = queue.Queue()
@@ -1389,6 +1390,37 @@ class App:
             print("detect error:", ex)
         self.root.after(400, self.detect_loop)
 
+    def fix_item_table(self):
+        """① 시세표에 없는(인식 오류로 생긴) 단가 0 아이템을 시세표·전리품에서 삭제
+        ② 거래불가 아이템은 원래 아이템의 상재가로 (모든 아이템은 상재가가 있음)"""
+        seed_names = set()
+        try:
+            sp = os.path.join(getattr(sys, "_MEIPASS", BASE), "prices_seed.csv")
+            seed_names = set(PriceDB(sp).items) if os.path.exists(sp) else set()
+        except Exception:
+            pass
+        bad = [n for n, v in self.db.items.items()
+               if v.get("kind") in ("직접입력", "") and not v.get("price") and not v.get("user") and n not in seed_names]
+        changed = False
+        for n in bad:
+            self.db.items.pop(n, None)
+            for ss in self.sessions:
+                ss.loot.pop(n, None)
+            changed = True
+        for n, v in list(self.db.items.items()):
+            if "거래불가" in n and not v.get("price") and not v.get("user"):
+                base = re.sub(r"\(?거래불가\)?", "", n).strip()
+                cand = [base] + [k for k in self.db.items if k.replace(" ", "") == base.replace(" ", "")]
+                b = next((c for c in cand if c in self.db.items and c != n), None)
+                if b:
+                    v["price"] = self.db.sang_price(b) or self.db.items[b].get("price", 0)
+                    v["kind"] = "상재x1.3"
+                    changed = True
+        if changed:
+            self.db.save()
+            self._chip_sig = None
+            self.autosave(reschedule=False)
+
     def cleanup_data(self):
         """오래 쓰면 쌓이는 파일 정리 (하루 한 번): 인식 기록 글 7일, 캡처 그림 600장, 기록 묶음 zip 7일,
         남은 업데이트 파일. 사냥 기록·달력·시세표는 작아서 그대로 둠"""
@@ -2182,8 +2214,14 @@ class App:
                     r, line = msg[2], msg[3]
                     name, qty, known = r[0], r[1], r[2]
                     if not known and name not in self.db.items:
-                        kind = r[3] if len(r) > 3 else "직접입력"     # 거래불가는 0원(회색), 그 외는 단가 미등록(빨간색)
-                        self.db.set_price(name, 0, kind, user=False)
+                        tag = r[3] if len(r) > 3 else ""
+                        if not str(tag).startswith("base="):     # 시세표에 없는 아이템은 넣지 않음
+                            continue
+                        base = tag[5:]                            # 거래불가 아이템 → 원래 아이템의 상재가
+                        bv = self.db.items.get(base, {})
+                        price = self.db.sang_price(base) or bv.get("price", 0)
+                        kind = bv.get("kind") if str(bv.get("kind", "")).startswith("상재") else "상재x1.3"
+                        self.db.set_price(name, price, kind, user=False)
                     self.sessions[i].add_loot(name, qty)
                     self.loot_log.appendleft((time.strftime("%H:%M:%S"), i, name, qty, line))
                     self.last_loot = (time.strftime("%H:%M"), name, i)

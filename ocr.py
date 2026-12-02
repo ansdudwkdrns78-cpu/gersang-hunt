@@ -222,20 +222,21 @@ class LootParser:
             close = difflib.get_close_matches(want, [n for n in names if "거래불가" in n], n=1, cutoff=0.75)
             if close:
                 return (mp[close[0]], qty, True), f"[{raw}] 비슷한 이름 → {mp[close[0]]} (유사도 {sim(want, close[0]):.2f})"
+            # 원래 아이템이 시세표에 있으면 '원래이름(거래불가)' 로, 단가는 원래 아이템의 상재가
+            plain = [n for n in names if "거래불가" not in n]
+            bmatch = base if base in mp else (difflib.get_close_matches(base, plain, n=1, cutoff=0.86) or [None])[0]
+            if bmatch:
+                bname = mp[bmatch]
+                return (bname + "(거래불가)", qty, False, "base=" + bname), \
+                    f"[{raw}] 거래불가 → {bname} 의 상재가로 기록"
         close = difflib.get_close_matches(raw, names, n=1, cutoff=0.6)
         if close and not no_trade:
             return (mp[close[0]], qty, True), f"[{raw}] 비슷한 이름 → {mp[close[0]]} (유사도 {sim(raw, close[0]):.2f})"
         if broken and len(HANGUL.findall(raw)) < 3:
             return None, f"이름이 깨져서 판단 보류 '{raw}'"
         hangul_ratio = len(HANGUL.findall(raw)) / max(1, len(raw))
-        if no_trade:
-            if not CLEAN_NAME.fullmatch(base or ""):
-                return None, f"[{raw}] 이름이 깨져서 무시 (글자 인식 오류로 보임)"
-            name = base + "(거래불가)"
-            return (name, qty, False, "거래불가"), f"[{raw}] 거래불가 아이템 → 0원으로 기록"
-        if hangul_ratio >= 0.6 and CLEAN_NAME.fullmatch(raw):
-            return (raw, qty, False), f"[{raw}] 시세표에 없는 새 아이템 (단가 입력 필요)"
-        return None, f"[{raw}] 이름이 이상해서 무시 (글자 인식 오류로 보임)"
+        # 시세표(거니버스·거타 아이템 목록)에 없는 이름 = 없는 아이템(글자 인식 오류) → 넣지 않음
+        return None, f"[{raw}] 시세표에 없는 아이템이라 무시 (글자 인식 오류로 보임)"
 
     def _names(self):
         key = len(self.db.items)
@@ -286,8 +287,7 @@ class LootParser:
             return (mp[close[0]], qty, True), f"비슷한 이름 '{chunk}' → {mp[close[0]]} (유사도 {r:.2f})"
         best = difflib.get_close_matches(chunk, names, n=1, cutoff=0.0)
         hint = f", 가장 비슷한 이름 {mp[best[0]]} ({sim(chunk, best[0]):.2f})" if best else ""
-        if mm and len(chunk) >= 3 and not re.search(r"개|획득|[^\w()]", chunk):   # 3) 새 아이템 (깨진 글자는 제외)
-            return (chunk, qty, False), f"시세표에 없는 이름 '{chunk}'{hint}"
+        # 3) 시세표에 없는 이름은 넣지 않음 (없는 아이템)
         return None, f"이름을 못 찾음 '{chunk}'{hint}"
 
 
