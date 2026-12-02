@@ -128,7 +128,7 @@ class IconDB:
                     req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0 GersangHunt"})
                     with urllib.request.urlopen(req, timeout=10) as r:
                         data = r.read()
-                    Image.open(io.BytesIO(data)).convert("RGB").resize((ICON, ICON)).save(self._path(n))
+                    _on_black(Image.open(io.BytesIO(data))).resize((ICON, ICON), Image.BOX).save(self._path(n))
                     self._add(n)
                     ok = True
                     break
@@ -157,85 +157,99 @@ class IconDB:
         return done
 
     def _add(self, n):
-        from PIL import Image
-        try:
-            im = Image.open(self._path(n)).convert("RGB").resize((28, 28))
-            mask = im.convert("L").point(lambda v: 255 if v > 22 else 0)
-            if mask.getbbox():
-                with self.lock:
-                    self.templates[n] = (im, mask)
-        except Exception:
-            pass
+        t = _tpl(self._path(n))
+        if t is not None:
+            with self.lock:
+                self.templates[n] = t
+                self._arr = None
 
     def load(self, names):
-        from PIL import Image
         t = {}
         for n in names:
             p = self._path(n)
-            if not os.path.exists(p):
-                continue
-            try:
-                im = Image.open(p).convert("RGB").resize((28, 28))
-                mask = im.convert("L").point(lambda v: 255 if v > 22 else 0)
-                if mask.getbbox():
-                    t[n] = (im, mask)
-            except Exception:
-                pass
+            if os.path.exists(p):
+                a = _tpl(p)
+                if a is not None:
+                    t[n] = a
         with self.lock:
             self.templates = t
+            self._arr = None
         return len(t)
 
-    def _score(self, c, tm, cmask=None):
-        """아이템 모양(그림 마스크) + 칸 안에 보이는 물체(칸 마스크)를 합친 부분의 색 차이
-        → 작은 그림이 어두운 칸과 우연히 비슷해지는 것을 막음"""
-        from PIL import ImageChops, ImageStat
-        im, mask = tm
-        m = ImageChops.lighter(mask, cmask) if cmask is not None else mask
-        return sum(ImageStat.Stat(ImageChops.difference(c, im), m).mean) / 3
-
-    @staticmethod
-    def _cmask(c):
-        return c.convert("L").point(lambda v: 255 if v > 45 else 0)
-
-    def match(self, crop):
-        """칸 그림 하나 → (이름, 차이, 2등과의 차이). 아이템 모양 부분(마스크)만 비교"""
-        c = crop.convert("RGB").resize((28, 28))
-        cm = self._cmask(c)
+    def _array(self):
+        import numpy as np
         with self.lock:
-            items = list(self.templates.items())
-        scores = sorted((self._score(c, tm, cm), n) for n, tm in items)
-        if not scores:
-            return None, 999, 0
-        second = scores[1][0] if len(scores) > 1 else 999
-        return scores[0][1], scores[0][0], second - scores[0][0]
+            if getattr(self, "_arr", None) is None:
+                names = list(self.templates)
+                self._arr = (names, np.stack([self.templates[n] for n in names]) if names else None)
+            return self._arr
 
-    def match_at(self, img, x, y, sz, top=15):
-        """영역 그림에서 칸 위치(x, y, 크기) 주변을 조금씩 옮겨 가며 비교 (그림이 칸 가운데에서 살짝 벗어나 있어도 찾음)"""
-        w, h = img.size
-        crop = img.crop((x, y, x + sz, y + sz)).convert("RGB")
-        c = crop.resize((28, 28))
-        with self.lock:
-            items = list(self.templates.items())
-        if not items:
+    def match_at(self, img, x, y, sz, top=30):
+        """칸 위치(x, y, 크기)의 그림을 모든 아이템 그림과 비교 → (이름, 차이, 2등과의 차이).
+        28칸 크기로 줄인 뒤 ±4칸씩 옮겨 가며 가장 잘 맞는 위치에서 비교 (그림이 칸 가운데에서 벗어나도 찾음).
+        칸 안의 어두운 바닥은 검은색으로 보고 비교 (거타 그림도 배경이 검은색)"""
+        import numpy as np
+        from PIL import Image
+        names, T = self._array()
+        if T is None:
             return None, 999, 0
-        coarse = sorted((self._score(c, tm, self._cmask(c)), n) for n, tm in items)[:top]
-        step = max(1, round(sz / 28))
-        reach = max(2, round(sz * 8 / 56))
-        shifted = []
-        for dy in range(-reach, reach + 1, step):
-            for dx in range(-reach, reach + 1, step):
-                x0, y0 = x + dx, y + dy
-                if x0 < 0 or y0 < 0 or x0 + sz > w or y0 + sz > h:
-                    continue
-                shifted.append(img.crop((x0, y0, x0 + sz, y0 + sz)).convert("RGB").resize((28, 28)))
-        best = []
-        for _, n in coarse:
-            tm = self.templates.get(n)
-            if tm:
-                best.append((min(self._score(sc, tm, self._cmask(sc)) for sc in shifted or [c]), n))
-        best.sort()
-        second = best[1][0] if len(best) > 1 else 999
-        return best[0][1], best[0][0], second - best[0][0]
+        R = 4
+        m = sz * R / 28
+        box = (round(x - m), round(y - m), round(x + sz + m), round(y + sz + m))
+        reg = Image.new("RGB", (box[2] - box[0], box[3] - box[1]))
+        reg.paste(img.crop((max(0, box[0]), max(0, box[1]), min(img.width, box[2]), min(img.height, box[3]))),
+                  (max(0, -box[0]), max(0, -box[1])))
+        c = np.asarray(reg.resize((28 + 2 * R, 28 + 2 * R), Image.BOX), dtype=np.float32)
+        lum = c[..., 0] * 0.299 + c[..., 1] * 0.587 + c[..., 2] * 0.114
+        c[lum < 45] = 0
+        key = (c[::3, ::3] // 24).astype(np.uint8).tobytes()
+        hit = self._cache.get(key) if hasattr(self, "_cache") else None
+        if hit and hit[0] is T:
+            return hit[1]
+
+        def diff(idx, shifts):
+            sub = T if idx is None else T[idx]
+            best = np.full(len(sub), 1e9, dtype=np.float32)
+            for dy, dx in shifts:
+                win = c[R + dy:R + dy + 28, R + dx:R + dx + 28]
+                np.minimum(best, np.abs(sub - win).mean(axis=(1, 2, 3)), out=best)
+            return best
+
+        coarse = diff(None, [(dy, dx) for dy in range(-R, R + 1, 2) for dx in range(-R, R + 1, 2)])
+        idx = np.argsort(coarse)[:top]
+        fine = diff(idx, [(dy, dx) for dy in range(-R, R + 1) for dx in range(-R, R + 1)])
+        order = np.argsort(fine)
+        b = float(fine[order[0]])
+        g = float(fine[order[1]] - b) if len(order) > 1 else 999.0
+        res = (names[idx[order[0]]], b, g)
+        if not hasattr(self, "_cache") or len(self._cache) > 300:
+            self._cache = {}
+        self._cache[key] = (T, res)
+        return res
+
+
+def _on_black(im):
+    """투명한 부분은 검은색으로 (거상 칸 바닥도 검은색에 가까움)"""
+    from PIL import Image
+    im = im.convert("RGBA")
+    bg = Image.new("RGB", im.size, (0, 0, 0))
+    bg.paste(im, mask=im.split()[3])
+    return bg
+
+
+def _tpl(path):
+    """그림 파일 → 28x28 숫자 배열 (비교용)"""
+    import numpy as np
+    from PIL import Image
+    try:
+        im = Image.open(path).convert("RGB").resize((28, 28), Image.BOX)
+        a = np.asarray(im, dtype=np.float32)
+        lum = a[..., 0] * 0.299 + a[..., 1] * 0.587 + a[..., 2] * 0.114
+        if (lum > 22).sum() < 15:
+            return None
+        return a
+    except Exception:
+        return None
 
 
 class SlotTracker:

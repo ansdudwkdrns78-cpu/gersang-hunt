@@ -10,6 +10,7 @@ import os
 import re
 import queue
 import sys
+import shutil
 import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
@@ -2373,8 +2374,8 @@ class App:
 
     # ------------------------------------------------------------ 전리품 그림 인식 (화면 위쪽 가운데 '획득 아이템 칸')
     IMG_DEFAULT_REL = [300, 0, 424, 120]       # 1024x768 거상 창 기준 (칸이 가운데 정렬로 늘어남)
-    IMG_MAX_DIFF = 50                          # 아이템 그림과 차이가 이보다 작아야 인정 (맞는 그림 25~40, 틀린 그림 60~)
-    IMG_MIN_GAP = 3.0                          # 1등과 2등 차이가 이보다 커야 인정 (비슷한 그림 헷갈림 방지)
+    IMG_MAX_DIFF = 20                          # 아이템 그림과 차이가 이보다 작아야 인정 (맞는 그림 8~16, 틀린 그림 20~)
+    IMG_MIN_GAP = 4.0                          # 1등과 2등 차이가 이보다 커야 인정 (맞는 그림은 보통 10 이상)
 
     def img_rel(self, i):
         c = self.settings.setdefault("loot_img", {}).setdefault("clients", {}).get(str(i)) or {}
@@ -2443,7 +2444,8 @@ class App:
         from icons import IconDB
         time.sleep(3)
         urls = load_json(os.path.join(getattr(sys, "_MEIPASS", BASE), "icon_urls.json"), {}) or {}
-        idb = IconDB(os.path.join(DATA, "icons"), urls)
+        shutil.rmtree(os.path.join(DATA, "icons"), ignore_errors=True)   # 옛 그림 폴더 (투명 처리 전)
+        idb = IconDB(os.path.join(DATA, "icons2"), urls)
         names = list(self.db.items)
         n0 = idb.load(names)
         self.icon_db = idb
