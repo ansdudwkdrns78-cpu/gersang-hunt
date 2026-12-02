@@ -246,6 +246,13 @@ class IconDB:
 
     def load(self, names):
         t = {}
+        names = list(names)
+        try:                                            # 배운 그림은 시세표 이름 목록에 없어도 불러옴
+            for f in os.listdir(self.folder + "_learned"):
+                if f.endswith(".png") and f[:-4] not in names:
+                    names.append(f[:-4])
+        except OSError:
+            pass
         for n in names:
             p = self._best_path(n)
             if os.path.exists(p):

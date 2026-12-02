@@ -35,7 +35,8 @@ class LootFuser:
         return self._pair_same(e)
 
     def add_text(self, t, name, conf, line=""):
-        e = {"t": t, "src": "txt", "name": name, "conf": conf, "line": line, "done": False}
+        self._seq = getattr(self, "_seq", 0) + 1
+        e = {"t": t, "src": "txt", "name": name, "conf": conf, "line": line, "done": False, "seq": self._seq}
         self.ev.append(e)
         return self._pair_same(e)
 
@@ -94,10 +95,15 @@ class LootFuser:
                 out.append((e["name"], "그림", None))
             elif e["conf"] >= self.text_min:
                 learn = None
-                if e["conf"] >= 1.0 and self.frame and abs(self.frame[0] - e["t"]) <= 3:
+                if self.frame and abs(self.frame[0] - e["t"]) <= 3:
                     unknown = [c for n, c in self.frame[1] if n is None and c is not None]
-                    if len(unknown) == 1:               # 모르는 칸이 딱 하나 → 그 칸이 이 아이템
-                        learn = (e["name"], unknown[0])
+                    # 같은 때 글자로만 센 것들 (줄 순서 = 칸 순서)
+                    grp = [x for x in self.ev if x["src"] == "txt" and abs(x["t"] - e["t"]) <= 1.5
+                           and (x is e or (x["done"] and x.get("solo")) or not x["done"])]
+                    grp.sort(key=lambda x: (x["t"], x.get("seq", 0)))
+                    if len(unknown) == len(grp) and e in grp and e["conf"] >= 1.0:
+                        # (거래불가)는 그림이 기본 아이템과 같아서 기본 이름으로 배움
+                        learn = (e["name"].replace("(거래불가)", "").strip(), unknown[grp.index(e)])
                 out.append((e["name"], "글자", learn))
         self.ev = [e for e in self.ev if t - e["t"] < 30 and (not e["done"] or (e.get("solo") and t - e["t"] <= self.window))]
         return out
