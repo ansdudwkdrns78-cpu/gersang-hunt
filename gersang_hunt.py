@@ -2290,6 +2290,7 @@ class App:
             self.ocr_status += " (Pillow 없음: 확대·반전 안 됨)"
         trackers = {}
         img_trackers = {}                      # 그림 방식: 클라별 칸 추적
+        fusers = {}                            # 그림 방식: 클라별 글자+그림 합치기
         xdedup = CrossDedup()                  # 여러 클라가 같은 메시지를 보면 한 번만
         idle = set()
         last_lines = {}
@@ -2315,6 +2316,8 @@ class App:
                     if lc.get("battle_only", True) and not self._loot_window_open(i, lc):
                         trackers.pop(key, None)           # 다음 전투가 시작되면 그때 화면을 기준으로 새로 셈
                         img_trackers.pop(i, None)
+                        if i in fusers:                    # 기다리던 결과는 마저 셈
+                            self._fuse_emit(i, fusers.pop(i).flush(time.monotonic(), force=True), xdedup, lc.get("debug"))
                         if i not in idle:
                             idle.add(i)
                             self.loot_q.put(("idle", i, None))
@@ -2350,13 +2353,21 @@ class App:
                         shot = self.ocr_debug_shot(eng, i)
                         self.ocr_debug(i, f"새 줄 {len(new)}개" + (f" · 캡처 {shot}" if shot else ""))
                     img_mode = lc.get("mode", "image") == "image"
-                    if img_mode:                         # 그림 방식: 글자는 비교 기록만 남기고 세지 않음
-                        if dbg:
-                            for ln in new:
-                                r, why = parser.explain(ln)
-                                self.ocr_debug(i, f"  [글자·비교용] {ln}  → {why}")
+                    if img_mode:                         # 그림 방식: 글자 결과와 그림 결과를 합쳐서 셈
+                        from fuse import LootFuser, text_conf
+                        fz = fusers.get(i)
+                        if fz is None:
+                            fz = fusers[i] = LootFuser()
+                        now = time.monotonic()
+                        for ln in new:
+                            r, why = parser.explain(ln)
+                            if dbg:
+                                self.ocr_debug(i, f"  [글자] {ln}  → {why}")
+                            if r:
+                                fz.add_text(now, r[0], text_conf(why), ln)
                         new = []
-                        self._loot_image_step(i, lc, img_trackers, xdedup, dbg, lines, parser)
+                        self._loot_image_step(i, lc, img_trackers, xdedup, dbg, lines, parser, fz)
+                        self._fuse_emit(i, fz.flush(time.monotonic()), xdedup, dbg)
                     for ln in new:
                         r, why = parser.explain(ln)
                         if r and not xdedup.allow(i, char_of(ln), r[0], r[1], time.monotonic()):
@@ -2381,7 +2392,7 @@ class App:
         c = self.settings.setdefault("loot_img", {}).setdefault("clients", {}).get(str(i)) or {}
         return c.get("rel") or self.IMG_DEFAULT_REL
 
-    def _loot_image_step(self, i, lc, img_trackers, xdedup, dbg, lines=(), parser=None):
+    def _loot_image_step(self, i, lc, img_trackers, xdedup, dbg, lines=(), parser=None, fz=None):
         from icons import SlotTracker, find_slots, occupied
         idb = getattr(self, "icon_db", None)
         if not idb or not idb.templates:
@@ -2407,11 +2418,12 @@ class App:
             cl = None
         cx = (cl[0] + cl[2] / 2 - rect[0]) if cl else img.width / 2     # 영역 안에서 거상 화면 가운데 (칸 줄 가운데)
         hints = None
-        names, notes = [], []
+        names, notes, info = [], [], []
         for (x, y, sz) in find_slots(img, cx):
             crop = img.crop((x, y, x + sz, y + sz))
             if not occupied(crop):
                 names.append(None)
+                info.append((None, 999, None))
                 continue
             name, diff, gap, alts = idb.match_at(img, x, y, sz)
             pick = ""
@@ -2431,6 +2443,9 @@ class App:
             ok = name and diff <= self.IMG_MAX_DIFF and gap >= self.IMG_MIN_GAP
             notes.append(f"{name}(차이 {diff:.1f}·여유 {gap:.1f}{pick}{'' if ok else '·불확실'})")
             names.append(name if ok else None)
+            info.append((name if ok else None, diff, crop))
+        if fz is not None:
+            fz.set_frame(time.monotonic(), [(n, c) for n, _, c in info])
         tr = img_trackers.get(i)
         if tr is None:
             tr = img_trackers[i] = SlotTracker()
@@ -2449,15 +2464,32 @@ class App:
                 except Exception:
                     shot = ""
             self.ocr_debug(i, "  [그림] 칸: " + (" | ".join(notes) if notes else "(없음)") + (f" · 캡처 {shot}" if shot else ""))
-        for name in tr.feed(names):
+        added = tr.feed(names)
+        for k, name in enumerate(added):
+            _, diff, crop = info[tr.add_from + k]
+            if fz is not None:
+                self._fuse_emit(i, fz.add_image(time.monotonic(), name, diff, crop), xdedup, dbg)
+            else:
+                self._fuse_emit(i, [(name, "그림", None)], xdedup, dbg)
+
+    def _fuse_emit(self, i, results, xdedup, dbg):
+        """합친 결과를 실제로 셈 + 배울 그림 저장"""
+        idb = getattr(self, "icon_db", None)
+        for name, src, learn in results:
+            if learn and idb and idb.learn(*learn) and dbg:
+                self.ocr_debug(i, f"  [그림 배움] {learn[0]} — 게임 화면 그림을 저장, 다음부터 이 그림으로 비교")
             if not xdedup.allow(i, "", name, 1, time.monotonic()):
                 self.loot_q.put(("party_dup", i, None))
                 if dbg:
-                    self.ocr_debug(i, f"  [그림·중복] {name}  → 다른 클라에서 이미 셈")
+                    self.ocr_debug(i, f"  [중복] {name}  → 다른 클라에서 이미 셈")
                 continue
             if dbg:
-                self.ocr_debug(i, f"  [그림·추가] {name}")
-            self.loot_q.put(("loot", i, (name, 1, True), f"[그림] {name}"))
+                self.ocr_debug(i, f"  [추가·{src}] {name}")
+            if name in self.db.items or "(거래불가)" not in name:
+                item = (name, 1, True)
+            else:                                        # 시세표에 없는 거래불가 → 기본 아이템 상재가로
+                item = (name, 1, False, "base=" + name.replace("(거래불가)", "").strip())
+            self.loot_q.put(("loot", i, item, f"[{src}] {name}"))
 
     def icon_worker(self):
         """백그라운드: 시세표 아이템의 그림을 거타 그림 저장소에서 한 번만 받아 두고 불러옴"""

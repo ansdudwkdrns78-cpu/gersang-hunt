@@ -203,8 +203,42 @@ class IconDB:
                 + (f" · 첫 오류 {first_err[0]}" if first_err else ""))
         return done
 
+    # ── 게임 화면에서 배운 그림 (거타 그림보다 우선) ──
+    def _lpath(self, name):
+        safe = "".join(c if c not in '\\/:*?"<>|' else "_" for c in name)
+        return os.path.join(self.folder + "_learned", safe + ".png")
+
+    def learned(self, name):
+        return os.path.exists(self._lpath(name))
+
+    def learn(self, name, crop):
+        """칸 그림(crop)을 이 아이템의 그림으로 저장. 이미 배운 아이템이면 그대로 둠 → 새로 배웠으면 True"""
+        import numpy as np
+        from PIL import Image
+        if not name or crop is None or self.learned(name):
+            return False
+        try:
+            os.makedirs(self.folder + "_learned", exist_ok=True)
+            a = np.asarray(crop.convert("RGB").resize((ICON, ICON), Image.BOX)).copy()
+            lum = a[..., 0] * 0.299 + a[..., 1] * 0.587 + a[..., 2] * 0.114
+            a[lum < 45] = 0                                 # 칸 바닥은 검은색으로 (비교 방식과 같게)
+            Image.fromarray(a).save(self._lpath(name))
+            t = _tpl(self._lpath(name))
+            if t is None:
+                return False
+            with self.lock:
+                self.templates[name] = t
+                self._arr = None
+            return True
+        except Exception:
+            return False
+
+    def _best_path(self, n):
+        lp = self._lpath(n)
+        return lp if os.path.exists(lp) else self._path(n)
+
     def _add(self, n):
-        t = _tpl(self._path(n))
+        t = _tpl(self._best_path(n))
         if t is not None:
             with self.lock:
                 self.templates[n] = t
@@ -213,7 +247,7 @@ class IconDB:
     def load(self, names):
         t = {}
         for n in names:
-            p = self._path(n)
+            p = self._best_path(n)
             if os.path.exists(p):
                 a = _tpl(p)
                 if a is not None:
@@ -349,6 +383,7 @@ class SlotTracker:
                 k = kk
                 break
         add = names[k:]
+        self.add_from = k
         if None in add:                                  # 확실하지 않은 칸부터 뒤는 다음 화면에서 다시
             add = add[:add.index(None)]
         self.seen = (self.seen + add)[-12:]
