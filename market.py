@@ -73,3 +73,57 @@ def yuk_price(name, timeout=8):
         if p:
             return p, ""
     return None, err
+
+
+# ---------------------------------------------------------------- 거타 던전 도감 → 전체 드랍 아이템 + 상점 판매가
+BASE = "https://geota.co.kr"
+_DUNGEON = re.compile(r'\{"id":(\d+),"name":"((?:[^"\\]|\\.)*)","subName":(?:null|"(?:[^"\\]|\\.)*"),"nation":"([A-Z]+)"')
+_DROP = re.compile(r'"itemId":(\d+),"itemName":"((?:[^"\\]|\\.)*)","itemImage":"(?:[^"\\]|\\.)*","sellPrice":(null|\d+)')
+
+
+def _page(path, timeout=15):
+    req = urllib.request.Request(BASE + path, headers={"User-Agent": UA, "Accept": "text/html",
+                                                       "Accept-Language": "ko-KR,ko", "Accept-Encoding": "gzip"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = r.read()
+            if (r.headers.get("Content-Encoding") or "").lower() == "gzip":
+                import gzip
+                data = gzip.decompress(data)
+            return data.decode("utf-8", "replace").replace('\\"', '"')
+    except urllib.error.HTTPError as ex:
+        if ex.code in (403, 429, 503):
+            raise Blocked(str(ex.code))
+        raise
+
+
+def geota_drop_items(progress=None, pause=1.5, stop=None):
+    """거타 던전/몬스터 도감의 모든 던전을 돌며 드랍 아이템과 상점 판매가(기본가) 수집.
+    반환 {아이템이름: 판매가 또는 None}. 중간에 막히면 지금까지 모은 것 반환"""
+    import time
+    lst = _page("/gersang/encyclopedia/dungeon")
+    ds = [(m.group(1), m.group(3)) for m in _DUNGEON.finditer(lst)]
+    items = {}
+    for k, (did, nation) in enumerate(ds):
+        if stop and stop():
+            break
+        try:
+            s = _page(f"/gersang/encyclopedia/dungeon/detail?id={did}&nation={nation}")
+        except Blocked:
+            time.sleep(120)
+            continue
+        except Exception:
+            continue
+        for m in _DROP.finditer(s):
+            name = m.group(2)
+            try:
+                name = json.loads(f'"{name}"')
+            except Exception:
+                pass
+            price = None if m.group(3) == "null" else int(m.group(3))
+            if name not in items or (items[name] is None and price is not None):
+                items[name] = price
+        if progress:
+            progress(k + 1, len(ds), len(items))
+        time.sleep(pause)
+    return items

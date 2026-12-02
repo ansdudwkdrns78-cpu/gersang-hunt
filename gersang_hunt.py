@@ -346,6 +346,7 @@ class App:
         self.root.bind("<Configure>", self._remember_geom, add="+")   # 옮기거나 크기 바꿀 때마다 위치 기억
         threading.Thread(target=self.yuk_live_worker, daemon=True).start()   # 육의전 가격 실시간 반영
         self.root.after(500, self.fix_item_table)
+        self.root.after(15000, self.maybe_sync_geota)         # 거타 도감에서 전체 드랍 아이템·상점가 받기 (7일마다)
         self.root.after(20000, self.cleanup_data)                             # 오래된 기록 파일 정리
 
         self.hk_q = queue.Queue()
@@ -782,6 +783,8 @@ class App:
         m = tk.Menu(self.root, tearoff=0)        # 맨 위 표시·투명도·바탕색·클라 수는 윗줄 버튼으로 옮김
         m.add_command(label="시세표 열기 (prices.csv)", command=lambda: self._open(P_PRICES))
         m.add_command(label="시세표 다시 읽기", command=self.reload_prices)
+        m.add_command(label="거타에서 아이템 목록 지금 받기", command=lambda: (self.maybe_sync_geota(force=True),
+                                                                      self.notice("거타 도감에서 아이템 목록을 받는 중… (약 5분)", ms=8000)))
         m.add_command(label=f"시세 기준일 {self.settings.get('seed_version', SEED_VERSION)} (아이템 {len(self.db.items):,}개)",
                       state="disabled")
         m.add_command(label="사냥 기록 열기 (hunt_log.csv)", command=lambda: self._open(P_LOG))
@@ -1389,6 +1392,54 @@ class App:
         except Exception as ex:  # 감지 오류로 프로그램이 멈추지 않도록
             print("detect error:", ex)
         self.root.after(400, self.detect_loop)
+
+    def maybe_sync_geota(self, force=False):
+        last = float(self.settings.get("geota_sync", 0) or 0)
+        if not force and time.time() - last < 7 * 86400:
+            return
+        if getattr(self, "_geota_running", False):
+            return
+        self._geota_running = True
+        threading.Thread(target=self._geota_worker, daemon=True).start()
+
+    def _geota_worker(self):
+        """백그라운드: 거타 던전 도감 176곳 → 드랍 아이템 전체 + 상점 판매가 → 시세표에 합침"""
+        try:
+            from market import geota_drop_items
+            items = geota_drop_items(progress=lambda k, n, c: setattr(self, "_geota_prog", (k, n, c)))
+        except Exception as ex:
+            print("geota sync error:", ex)
+            items = {}
+        self.root.after(0, lambda: self._geota_merge(items))
+
+    def _geota_merge(self, items):
+        self._geota_running = False
+        if len(items) < 200:                        # 거의 못 받았으면 다음에 다시
+            return
+        key = lambda n: n.replace(" ", "")
+        have = {key(n): n for n in self.db.items}
+        added = fixed = 0
+        for name, base in items.items():
+            sang = int(base * 1.3) if base else 0
+            cur_name = have.get(key(name))
+            if cur_name is None:
+                self.db.items[name] = {"price": sang, "kind": "상재x1.3", "sang": sang, "user": False}
+                have[key(name)] = name
+                added += 1
+                continue
+            v = self.db.items[cur_name]
+            if sang and not v.get("sang"):
+                v["sang"] = sang
+                fixed += 1
+            if not v.get("user") and (v.get("kind") == "거래불가" or (not v.get("price") and sang)):
+                v["price"], v["kind"] = sang, "상재x1.3"
+                fixed += 1
+        self.db.save()
+        self.settings["geota_sync"] = time.time()
+        self.save_settings()
+        self._chip_sig = None
+        self.notice(f"거타 도감에서 아이템 목록 갱신 · 새 아이템 {added}개 · 상재가 보충 {fixed}개 (총 {len(self.db.items):,}개)",
+                    ms=10000)
 
     def fix_item_table(self):
         """① 시세표에 없는(인식 오류로 생긴) 단가 0 아이템을 시세표·전리품에서 삭제
@@ -3007,12 +3058,12 @@ class App:
                             lb_yuk.config(text="육의전에 등록된 매물이 없어요 (거타 청룡) — 단가를 직접 입력해 주세요", fg=RED)
                     self.root.after(0, done)
                 threading.Thread(target=work, daemon=True).start()
-            else:                                          # 상재로 바꾸면 상재가(거니버스 상재 ×1.3)로 바로
+            else:                                          # 상재로 바꾸면 상재가(상점 판매가 ×1.3)로 바로
                 w._yuk_tok = None
                 sp = self.db.sang_price(name)
                 if sp:
                     v_p.set(f"{sp:,}")
-                    lb_yuk.config(text=f"상재가 {sp:,}원 (거니버스 상재 ×1.3)", fg=GOLD)
+                    lb_yuk.config(text=f"상재가 {sp:,}원 (상점 판매가 ×1.3)", fg=GOLD)
                 elif orig["kind"] == "상재":
                     v_p.set(f"{orig['price']:,}")
                     lb_yuk.config(text="")
