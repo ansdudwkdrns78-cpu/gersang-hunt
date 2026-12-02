@@ -1323,8 +1323,9 @@ class App:
 
     def yuk_live_worker(self):
         """육의전 아이템 가격을 거타 청룡 최저가로 계속 갱신.
-        지금 획득한 육의전 아이템은 3분마다, 시세표의 나머지 육의전 아이템은 1시간마다 (요청 간격 1.2초)"""
-        from market import yuk_price
+        지금 획득한 육의전 아이템은 2분마다, 시세표의 나머지 육의전 아이템은 1시간마다 (요청 간격 1.5초).
+        거타가 막으면(너무 잦은 요청) 20분 쉬었다가 다시"""
+        from market import Blocked, yuk_price
         last_full = 0.0
         time.sleep(8)
         while True:
@@ -1337,20 +1338,25 @@ class App:
                     last_full = now
                 changed = False
                 for n in names:
-                    price, _ = yuk_price(n)
+                    try:
+                        price, _ = yuk_price(n)
+                    except Blocked:
+                        print("geota blocked → 20분 대기")
+                        time.sleep(1200)
+                        break
                     if price:
                         self.yuk_live[n] = (price, time.strftime("%H:%M"))
                         v = self.db.items.get(n)
                         if v and v.get("kind") == "육의전" and v.get("price") != price:
                             v["price"] = price
                             changed = True
-                    time.sleep(1.2)
+                    time.sleep(1.5)
                 if changed:
                     self.db.save()
                     self.root.after(0, self._prices_changed)
             except Exception as ex:
                 print("yuk live error:", ex)
-            time.sleep(180)
+            time.sleep(120)
 
     def _prices_changed(self):
         self._chip_sig = None

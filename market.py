@@ -1,6 +1,7 @@
 """거타(geota.co.kr) 청룡 서버 육의전 현재 최저가 조회"""
 import json
 import re
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -31,11 +32,25 @@ def parse(html, name):
     return best
 
 
+class Blocked(Exception):
+    """거타가 요청을 막음 (너무 잦은 요청 등)"""
+
+
 def _get(q, timeout):
     req = urllib.request.Request(URL.format(urllib.parse.quote(q)),
-                                 headers={"User-Agent": UA, "Accept": "text/html", "Accept-Language": "ko-KR,ko"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read().decode("utf-8", "replace")
+                                 headers={"User-Agent": UA, "Accept": "text/html", "Accept-Language": "ko-KR,ko",
+                                          "Accept-Encoding": "gzip"})       # 압축해서 받기 → 데이터 1/4~1/5
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = r.read()
+            if (r.headers.get("Content-Encoding") or "").lower() == "gzip":
+                import gzip
+                data = gzip.decompress(data)
+            return data.decode("utf-8", "replace")
+    except urllib.error.HTTPError as ex:
+        if ex.code in (403, 429, 503):
+            raise Blocked(str(ex.code))
+        raise
 
 
 def yuk_price(name, timeout=8):
@@ -50,6 +65,8 @@ def yuk_price(name, timeout=8):
     for q in tries:
         try:
             p = parse(_get(q, timeout), base)
+        except Blocked:
+            raise
         except Exception as ex:
             err = str(ex)
             continue
