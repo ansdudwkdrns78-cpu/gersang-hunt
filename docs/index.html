@@ -240,6 +240,17 @@
       list = list.filter(r => isNew(r.tag_name)).sort((a, b) => new Date(b.published_at) - new Date(a.published_at)).slice(0, 6);
       if (!list.length) throw 0;
       LATEST_TAG = list[0].tag_name;
+      // 목록이 늦게 갱신될 때를 대비해 다음 번호 태그를 직접 확인
+      (async () => {
+        let [ma, mi] = LATEST_TAG.replace(/^v/, "").split(".").map(Number), miss = 0;
+        while (miss < 2) {
+          mi += 1; if (mi > 99) { ma += 1; mi = 0; }
+          const tag = `v${ma}.${String(mi).padStart(2, "0")}`;
+          const r = await fetch(`https://api.github.com/repos/${REPO}/releases/tags/${tag}`);
+          if (r.ok) { LATEST_TAG = tag; miss = 0; const v = document.getElementById("dlver"); if (v) v.textContent = tag; }
+          else miss += 1;
+        }
+      })();
       const latest = list[0], asset = (latest.assets||[]).find(a => a.name.endsWith(".zip")) || (latest.assets||[]).find(a => a.name.endsWith(".exe"));
       document.getElementById("dlver").textContent = latest.tag_name;
       document.getElementById("relinfo").innerHTML =

@@ -35,6 +35,7 @@ def check(repo, current, timeout=8):
             break
     rels = [d for d in rels if isinstance(d, dict) and not d.get("draft") and not d.get("prerelease")
             and any(a["name"].lower().endswith(".exe") for a in d.get("assets", []))]
+    rels += _probe_next(repo, rels, current, timeout)   # 목록에 늦게 올라오는 새 릴리스도 찾기
     if not rels:
         return None
     data = max(rels, key=lambda d: parse_ver(d.get("tag_name", "")))   # 가장 높은 버전 (게시 순서와 무관)
@@ -51,6 +52,33 @@ def check(repo, current, timeout=8):
         "size": asset.get("size", 0),
         "notes": (data.get("body") or "").strip(),
     }
+
+
+def _probe_next(repo, rels, current, timeout):
+    """GitHub 릴리스 목록이 늦게 갱신될 때가 있어서, 다음 번호(v0.23, v0.24 …)를 태그로 직접 확인"""
+    nums = [parse_ver(d.get("tag_name", "")) for d in rels] + [parse_ver(current)]
+    best = max(n for n in nums if n[0] == 1) if any(n[0] == 1 for n in nums) else None
+    if not best:
+        return []
+    major, minor = best[1], best[2]
+    found, misses = [], 0
+    while misses < 2 and len(found) < 20:
+        minor += 1
+        if minor > 99:
+            major, minor = major + 1, 0
+        tag = f"v{major}.{minor:02d}"
+        try:
+            req = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases/tags/{tag}", headers=UA)
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                d = json.load(r)
+            if not d.get("draft") and any(a["name"].lower().endswith(".exe") for a in d.get("assets", [])):
+                found.append(d)
+                misses = 0
+                continue
+        except Exception:
+            pass
+        misses += 1
+    return found
 
 
 def can_self_update():
