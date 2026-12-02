@@ -36,10 +36,49 @@ def _frame_tpl():
     return _FRAME
 
 
-def find_slots(img, strong=22, weak=24):
+PITCH = 93                                        # 칸 사이 간격 (1024x768 기준)
+
+
+def _frame_np():
+    import numpy as np
+    S, _, _ = _frame_tpl()
+    if not hasattr(_frame_np, "c"):
+        import sys
+        from PIL import Image
+        base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+        F = np.asarray(Image.open(os.path.join(base, "slot_frame.png")).convert("RGB"), dtype=np.float32)
+        M = np.zeros((S, S), bool)
+        M[:9] = M[-9:] = True
+        M[:, :9] = M[:, -9:] = True
+        _frame_np.c = (S, M, F[M])
+    return _frame_np.c
+
+
+def _frame_score(a, x, y, rx=2, ry=2):
+    """(x, y) 근처에서 칸 테두리와 가장 잘 맞는 곳 → (점수, x, y). 점수 = 테두리 픽셀 차이의 중앙값
+    (피해 숫자 등이 테두리 일부를 가려도 영향이 적음)"""
+    import numpy as np
+    S, M, Fm = _frame_np()
+    H, W = a.shape[:2]
+    best = (999.0, x, y)
+    for dy in range(-ry, ry + 1):
+        for dx in range(-rx, rx + 1):
+            X, Y = x + dx, y + dy
+            if X < 0 or Y < 0 or X + S > W or Y + S > H:
+                continue
+            v = float(np.median(np.abs(a[Y:Y + S, X:X + S][M] - Fm).mean(axis=1)))
+            if v < best[0]:
+                best = (v, X, Y)
+    return best
+
+
+def find_slots(img, cx=None, strong=22, anchor_max=20, near_max=35):
     """그림(영역 캡처)에서 획득 아이템 칸을 찾아 [(x, y, 크기)] (아이템 그림 부분, 영역 기준 좌표).
-    칸 테두리 그림과 비교 → 테두리 모양이 거의 같은 곳만 칸으로 인정 (바닥 무늬·불빛에 안 속게)"""
+    1) 칸 테두리 그림과 가장 비슷한 곳 하나(기준 칸)를 찾고
+    2) 같은 줄에서 칸 간격(93)마다 양옆을 확인 (숫자에 일부 가려져도 인정)
+    3) 칸 줄은 거상 화면 가운데 정렬이라, cx(영역 안의 화면 가운데)에 가장 맞는 묶음만 칸으로 인정"""
     from PIL import ImageChops, ImageStat
+    import numpy as np
     S, F, M = _frame_tpl()
     h = 2
     small = img.resize((img.width // h, img.height // h))
@@ -47,30 +86,38 @@ def find_slots(img, strong=22, weak=24):
     s = S // h
     if W < s or H < s:
         return []
-    res = []
+    best = (999, 0, 0)
     for y in range(0, H - s + 1):
         for x in range(0, W - s + 1):
             c = small.crop((x, y, x + s, y + s))
-            res.append((sum(ImageStat.Stat(ImageChops.difference(c, F), M).mean) / 3, x * h, y * h))
-    res.sort()
-    if not res or res[0][0] > strong:
+            v = sum(ImageStat.Stat(ImageChops.difference(c, F), M).mean) / 3
+            if v < best[0]:
+                best = (v, x * h, y * h)
+    if best[0] > strong:
         return []
-    top_y = res[0][2]
-    picks = []
-    for sc, x, y in res:
-        if sc > weak:
-            break
-        if abs(y - top_y) > 6 or (sc > strong and abs(y - top_y) > 2):
-            continue                                   # 칸은 모두 같은 줄에 뜸
-        if all(abs(x - px) > S * 0.7 for _, px, _ in picks):
-            picks.append((sc, x, y))
+    a = np.asarray(img, dtype=np.float32)
+    sc, ax, ay = _frame_score(a, best[1], best[2], 3, 3)
+    if sc > anchor_max:
+        return []
+    chain = [(ax, sc)]
+    for step in (PITCH, -PITCH):                       # 오른쪽, 왼쪽으로 칸 간격마다 확인
+        x = ax
+        while True:
+            v, X, _ = _frame_score(a, x + step, ay, 4, 1)
+            if v > near_max:
+                break
+            chain.append((X, v))
+            x = X
+    chain.sort()
+    xs = [x for x, _ in chain]
+    k0 = xs.index(ax)
+    if cx is not None:                                 # 가운데 정렬에 맞는 묶음 고르기
+        opts = [(abs((xs[i] + xs[j]) / 2 + S / 2 - cx), -(j - i), i, j)
+                for i in range(0, k0 + 1) for j in range(k0, len(xs))]
+        _, _, i, j = min(opts)
+        xs = xs[i:j + 1]
     off = (S - ICON) // 2
-    out = []
-    for sc, x, y in sorted(picks, key=lambda p: p[1]):
-        x0, y0 = x + off, y + off
-        if x0 + ICON <= img.width and y0 + ICON <= img.height:
-            out.append((x0, y0, ICON))
-    return out
+    return [(x + off, ay + off, ICON) for x in xs]
 
 
 def occupied(crop):
@@ -185,43 +232,58 @@ class IconDB:
             return self._arr
 
     def match_at(self, img, x, y, sz, top=30):
-        """칸 위치(x, y, 크기)의 그림을 모든 아이템 그림과 비교 → (이름, 차이, 2등과의 차이).
+        """칸 위치(x, y, 크기)의 그림을 모든 아이템 그림과 비교 → (이름, 차이, 2등과의 차이, 그림이 같은 이름들).
         28칸 크기로 줄인 뒤 ±4칸씩 옮겨 가며 가장 잘 맞는 위치에서 비교 (그림이 칸 가운데에서 벗어나도 찾음).
         칸 안의 어두운 바닥은 검은색으로 보고 비교 (거타 그림도 배경이 검은색)"""
         import numpy as np
         from PIL import Image
         names, T = self._array()
         if T is None:
-            return None, 999, 0
+            return None, 999, 0, []
         R = 4
         m = sz * R / 28
-        box = (round(x - m), round(y - m), round(x + sz + m), round(y + sz + m))
-        reg = Image.new("RGB", (box[2] - box[0], box[3] - box[1]))
-        reg.paste(img.crop((max(0, box[0]), max(0, box[1]), min(img.width, box[2]), min(img.height, box[3]))),
-                  (max(0, -box[0]), max(0, -box[1])))
-        c = np.asarray(reg.resize((28 + 2 * R, 28 + 2 * R), Image.BOX), dtype=np.float32)
-        lum = c[..., 0] * 0.299 + c[..., 1] * 0.587 + c[..., 2] * 0.114
-        c[lum < 45] = 0
+        ph = max(1, round(sz / 56))                      # 28칸으로 줄일 때 1칸 = 원래 2픽셀 → 1픽셀 어긋난 것도 따로 비교
+
+        def prep(ox, oy):
+            box = (round(x - m) + ox, round(y - m) + oy, round(x + sz + m) + ox, round(y + sz + m) + oy)
+            reg = Image.new("RGB", (box[2] - box[0], box[3] - box[1]))
+            reg.paste(img.crop((max(0, box[0]), max(0, box[1]), min(img.width, box[2]), min(img.height, box[3]))),
+                      (max(0, -box[0]), max(0, -box[1])))
+            c = np.asarray(reg.resize((28 + 2 * R, 28 + 2 * R), Image.BOX), dtype=np.float32)
+            lum = c[..., 0] * 0.299 + c[..., 1] * 0.587 + c[..., 2] * 0.114
+            c[lum < 45] = 0
+            return c
+
+        c = prep(0, 0)
         key = (c[::3, ::3] // 24).astype(np.uint8).tobytes()
         hit = self._cache.get(key) if hasattr(self, "_cache") else None
         if hit and hit[0] is T:
             return hit[1]
 
-        def diff(idx, shifts):
+        def diff(cs, idx, shifts):
             sub = T if idx is None else T[idx]
             best = np.full(len(sub), 1e9, dtype=np.float32)
-            for dy, dx in shifts:
-                win = c[R + dy:R + dy + 28, R + dx:R + dx + 28]
-                np.minimum(best, np.abs(sub - win).mean(axis=(1, 2, 3)), out=best)
+            for cc in cs:
+                for dy, dx in shifts:
+                    win = cc[R + dy:R + dy + 28, R + dx:R + dx + 28]
+                    np.minimum(best, np.abs(sub - win).mean(axis=(1, 2, 3)), out=best)
             return best
 
-        coarse = diff(None, [(dy, dx) for dy in range(-R, R + 1, 2) for dx in range(-R, R + 1, 2)])
+        coarse = diff([c], None, [(dy, dx) for dy in range(-R, R + 1, 2) for dx in range(-R, R + 1, 2)])
         idx = np.argsort(coarse)[:top]
-        fine = diff(idx, [(dy, dx) for dy in range(-R, R + 1) for dx in range(-R, R + 1)])
+        cs = [c, prep(ph, 0), prep(0, ph), prep(ph, ph)]
+        fine = diff(cs, idx, [(dy, dx) for dy in range(-R, R + 1) for dx in range(-R, R + 1)])
         order = np.argsort(fine)
         b = float(fine[order[0]])
-        g = float(fine[order[1]] - b) if len(order) > 1 else 999.0
-        res = (names[idx[order[0]]], b, g)
+        t0 = T[idx[order[0]]]
+        alts, g = [names[idx[order[0]]]], 999.0
+        for o in order[1:]:                              # 그림이 똑같은 아이템(낡은~, 거래불가 등)은 따로 모아 둠
+            if float(fine[o]) - b < 6 and float(np.abs(T[idx[o]] - t0).mean()) < 5:
+                alts.append(names[idx[o]])
+                continue
+            g = float(fine[o]) - b
+            break
+        res = (alts[0], b, g, alts)
         if not hasattr(self, "_cache") or len(self._cache) > 300:
             self._cache = {}
         self._cache[key] = (T, res)
@@ -253,30 +315,41 @@ def _tpl(path):
 
 
 class SlotTracker:
-    """칸에 보이는 아이템 이름 모음이 늘어난 만큼만 새 획득으로 셈 (2번 연속 보였을 때 확정)"""
+    """획득 칸 줄 추적. 칸 줄은 새 아이템이 오른쪽에 붙고 오래된 것이 왼쪽부터 사라짐.
+    지금 보이는 줄(왼→오, 모르는 칸은 None)과 지금까지 본 줄의 끝부분을 맞춰 보고, 뒤에 새로 붙은 것만 셈.
+    한 번만 보여도 바로 셈 (칸이 1~2초만 떠 있어서). 칸이 2번 연속 안 보이면 줄이 끝난 것으로 봄"""
 
     def __init__(self):
-        self.prev = {}
-        self.pending = {}
+        self.seen = []
+        self.empty = 0
 
     @staticmethod
-    def _count(names):
-        c = {}
-        for n in names:
-            c[n] = c.get(n, 0) + 1
-        return c
+    def _eq(a, b):
+        return a is None or b is None or a == b
 
-    def feed(self, names):
-        cur = self._count(names)
-        new = []
-        for n, k in cur.items():
-            if k > self.prev.get(n, 0):
-                if self.pending.get(n, 0) >= k:          # 지난 화면에도 이만큼 있었음 → 확정
-                    new += [n] * (k - self.prev.get(n, 0))
-                    self.prev[n] = k
-        # 사라진 칸은 줄여 둠 (다음에 다시 뜨면 새로 셈)
-        for n in list(self.prev):
-            if cur.get(n, 0) < self.prev[n]:
-                self.prev[n] = cur.get(n, 0)
-        self.pending = cur
-        return new
+    def feed(self, names, base=False):
+        if not names:
+            self.empty += 1
+            if self.empty >= 2:
+                self.seen = []
+            return []
+        self.empty = 0
+        if base or not self.seen:
+            if base:
+                self.seen = list(names)
+                return []
+        n = len(names)
+        # 보이는 줄 전체가 이미 본 줄 안에 있으면 새것 없음 (가운데 칸을 놓친 경우 등)
+        for j in range(0, len(self.seen) - n + 1):
+            if all(self._eq(names[t], self.seen[j + t]) for t in range(n)):
+                return []
+        k = 0
+        for kk in range(min(n, len(self.seen)), 0, -1):
+            if all(self._eq(names[t], self.seen[len(self.seen) - kk + t]) for t in range(kk)):
+                k = kk
+                break
+        add = names[k:]
+        if None in add:                                  # 확실하지 않은 칸부터 뒤는 다음 화면에서 다시
+            add = add[:add.index(None)]
+        self.seen = (self.seen + add)[-12:]
+        return add

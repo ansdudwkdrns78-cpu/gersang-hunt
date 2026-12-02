@@ -2356,7 +2356,7 @@ class App:
                                 r, why = parser.explain(ln)
                                 self.ocr_debug(i, f"  [글자·비교용] {ln}  → {why}")
                         new = []
-                        self._loot_image_step(i, lc, img_trackers, xdedup, dbg)
+                        self._loot_image_step(i, lc, img_trackers, xdedup, dbg, lines, parser)
                     for ln in new:
                         r, why = parser.explain(ln)
                         if r and not xdedup.allow(i, char_of(ln), r[0], r[1], time.monotonic()):
@@ -2381,7 +2381,7 @@ class App:
         c = self.settings.setdefault("loot_img", {}).setdefault("clients", {}).get(str(i)) or {}
         return c.get("rel") or self.IMG_DEFAULT_REL
 
-    def _loot_image_step(self, i, lc, img_trackers, xdedup, dbg):
+    def _loot_image_step(self, i, lc, img_trackers, xdedup, dbg, lines=(), parser=None):
         from icons import SlotTracker, find_slots, occupied
         idb = getattr(self, "icon_db", None)
         if not idb or not idb.templates:
@@ -2400,21 +2400,41 @@ class App:
         if not buf:
             return
         img = Image.frombuffer("RGBA", (rect[2], rect[3]), buf, "raw", "BGRA", 0, 1).convert("RGB")
+        from detect import client_rect
+        try:
+            cl = client_rect(self.wins.resolve(i))
+        except Exception:
+            cl = None
+        cx = (cl[0] + cl[2] / 2 - rect[0]) if cl else img.width / 2     # 영역 안에서 거상 화면 가운데 (칸 줄 가운데)
+        hints = None
         names, notes = [], []
-        for (x, y, sz) in find_slots(img):
+        for (x, y, sz) in find_slots(img, cx):
             crop = img.crop((x, y, x + sz, y + sz))
             if not occupied(crop):
+                names.append(None)
                 continue
-            name, diff, gap = idb.match_at(img, x, y, sz)
+            name, diff, gap, alts = idb.match_at(img, x, y, sz)
+            pick = ""
+            if len(alts) > 1:                            # 그림이 똑같은 아이템 → 획득 문구 글자로 고르고, 없으면 이름이 짧은 것
+                if hints is None:
+                    hints = set()
+                    for ln in lines or []:
+                        try:
+                            r = parser.parse(ln) if parser else None
+                        except Exception:
+                            r = None
+                        if r:
+                            hints.add(r[0].replace(" ", ""))
+                byhint = [a for a in alts if a.replace(" ", "") in hints]
+                name = byhint[0] if byhint else min(alts, key=len)
+                pick = f"·같은 그림 {len(alts)}개 중 {'글자로' if byhint else '짧은 이름'} 선택"
             ok = name and diff <= self.IMG_MAX_DIFF and gap >= self.IMG_MIN_GAP
-            notes.append(f"{name}(차이 {diff:.1f}·여유 {gap:.1f}{'' if ok else '·불확실'})")
-            if ok:
-                names.append(name)
+            notes.append(f"{name}(차이 {diff:.1f}·여유 {gap:.1f}{pick}{'' if ok else '·불확실'})")
+            names.append(name if ok else None)
         tr = img_trackers.get(i)
         if tr is None:
             tr = img_trackers[i] = SlotTracker()
-            tr.feed(names)                         # 전투 시작 순간 화면은 기준으로만
-            tr.feed(names)
+            tr.feed(names, base=True)              # 전투 시작 순간 화면은 기준으로만
             return
         key = tuple(notes)
         if dbg and key != getattr(self, "_img_last", {}).get(i):
