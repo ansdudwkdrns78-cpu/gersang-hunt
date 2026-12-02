@@ -332,6 +332,7 @@ class App:
         self.root.after(50, self.show_in_taskbar)
         self.root.after(300, self.keep_on_screen)           # 저장된 위치가 화면 밖이면 안으로
         threading.Thread(target=self.yuk_live_worker, daemon=True).start()   # 육의전 가격 실시간 반영
+        self.root.after(20000, self.cleanup_data)                             # 오래된 기록 파일 정리
 
         self.hk_q = queue.Queue()
         self.hk = HotkeyThread(self.settings["hotkeys"], self.hk_q)
@@ -1320,6 +1321,31 @@ class App:
         except Exception as ex:  # 감지 오류로 프로그램이 멈추지 않도록
             print("detect error:", ex)
         self.root.after(400, self.detect_loop)
+
+    def cleanup_data(self):
+        """오래 쓰면 쌓이는 파일 정리 (하루 한 번): 인식 기록 글 7일, 캡처 그림 600장, 기록 묶음 zip 7일,
+        남은 업데이트 파일. 사냥 기록·달력·시세표는 작아서 그대로 둠"""
+        now = time.time()
+        try:
+            if os.path.isdir(P_OCRLOG):
+                for f in os.listdir(P_OCRLOG):
+                    fp = os.path.join(P_OCRLOG, f)
+                    if f.startswith("ocr_") and f.endswith(".txt") and now - os.path.getmtime(fp) > 7 * 86400:
+                        os.remove(fp)
+                d = os.path.join(P_OCRLOG, "img")
+                if os.path.isdir(d):
+                    files = sorted(f for f in os.listdir(d) if f.endswith(".png"))
+                    for f in files[:-600]:
+                        os.remove(os.path.join(d, f))
+            for f in os.listdir(DATA):
+                fp = os.path.join(DATA, f)
+                if f.startswith("인식기록_") and f.endswith(".zip") and now - os.path.getmtime(fp) > 7 * 86400:
+                    os.remove(fp)
+                elif f.endswith(".update.exe") and not self.pending_update and now - os.path.getmtime(fp) > 86400:
+                    os.remove(fp)
+        except OSError:
+            pass
+        self.root.after(24 * 3600 * 1000, self.cleanup_data)
 
     def yuk_live_worker(self):
         """육의전 아이템 가격을 거타 청룡 최저가로 계속 갱신.
