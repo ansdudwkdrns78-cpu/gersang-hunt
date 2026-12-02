@@ -356,6 +356,8 @@ class App:
         self.loot_q = queue.Queue()
         self.ocr_status = "OCR 준비 중…"
         self.ocr_lines = {}
+        self.ocr_state = {}                 # 클라별 인식 상태 {i: (상태, monotonic)} — ok / idle / blocked / nowin / error
+        self.last_loot = None               # (시각 "HH:MM", 이름, 클라)
         self.loot_log = deque(maxlen=50)   # (시각, 클라idx, 이름, 수량, 원문)
         self.update_info = None
         self.pending_update = None     # 내려받아 둔 새 exe 경로 (종료 시 적용)
@@ -514,7 +516,10 @@ class App:
         # 왼쪽부터: 전투감지 · 전리품인식 · 전리품 획득 목록
         self.lamp_det = self._lamp(bar, "전투감지", self.toggle_detect)       # 켜짐 초록불 / 꺼짐 빨간불 (눌러서 켜기·끄기)
         self.lamp_ocr = self._lamp(bar, "전리품인식", self.toggle_ocr)
-        self._btn(bar, "▤ 전리품 획득 목록", self.open_loot_list)
+        self._btn(bar, "▤ 전리품 기록", self.open_loot_list)
+        self.lb_ocr_state = tk.Label(bar, text="", bg=BG, fg=DIM, font=F(8), anchor="w", cursor="hand2")
+        self.lb_ocr_state.pack(side="left", padx=(4, 6))       # 전리품 인식 상태 (눌러서 설정)
+        self.lb_ocr_state.bind("<Button-1>", lambda e: self.open_ocr_settings())
         # 오른쪽부터: ✕ · 설정 · 업데이트 · 저장·초기화
         self._btn(bar, "✕", self.hide_to_tray, side="right", fg=SUB)   # 끄지 않고 트레이로 (완전 종료는 트레이 메뉴·설정 메뉴)
         self._btn(bar, "⚙ 설정", self.open_menu, side="right")
@@ -534,9 +539,12 @@ class App:
         self.bt_clients = self._btn(topbar, f"클라 {len(self.sessions)}개 ▾", lambda: self.open_clients_menu(self.bt_clients))
         self._btn(topbar, "⊞ 거상 위치 고정", self.open_pos_window)
         self._btn(topbar, "▦ 달력", self.open_calendar)
+        self.bt_place = self._btn(topbar, "", lambda: self.open_place_menu(self.bt_place))
+        self._paint_place_btn()
+        self._btn(topbar, "▣ 리포트", self.save_report)
         self.bt_top = self._btn(topbar, "", self.set_topmost, side="right")
         self._paint_top_btn()
-        self.bt_opacity = self._btn(topbar, "◐ 투명도·바탕색 ▾", lambda: self.open_opacity_menu(self.bt_opacity), side="right")
+        self.bt_opacity = self._btn(topbar, "◐ 투명도·색 ▾", lambda: self.open_opacity_menu(self.bt_opacity), side="right")
         self._draggable(topbar)
         outer.pack_forget()                               # 버튼 줄을 먼저 두고 나머지 공간을 칸들이 채우게
         outer.pack(fill="both", expand=True)
@@ -742,6 +750,8 @@ class App:
                       state="disabled")
         m.add_command(label="사냥 기록 열기 (hunt_log.csv)", command=lambda: self._open(P_LOG))
         m.add_command(label="프로그램 데이터 폴더 열기", command=lambda: self._open(DATA))
+        m.add_command(label="사냥 리포트 폴더 열기", command=lambda: (os.makedirs(os.path.join(DATA, "리포트"), exist_ok=True),
+                                                                   self._open(os.path.join(DATA, "리포트"))))
         m.add_command(label="전투 감지 설정…", command=self.open_detect_settings)
         m.add_command(label="전리품 인식 설정…", command=self.open_ocr_settings)
         m.add_command(label="현재 영역을 기본값 파일로 저장 (배포용)", command=self.export_defaults)
@@ -1410,6 +1420,148 @@ class App:
         if self.loot_win and self.loot_win.winfo_exists():
             self.refresh_loot_list()
 
+    # ------------------------------------------------------------ 전리품 인식 상태 (하단, 전리품인식 불 옆)
+    def _paint_ocr_state(self, ocr_ok, lc):
+        """지금 인식이 제대로 되고 있는지 한눈에: 읽는 중 / 대기 / 가려짐 / 창 없음 / 오류 + 마지막 획득"""
+        now = time.monotonic()
+        last = f"마지막 {self.last_loot[0]} {self.last_loot[1]}" if self.last_loot else "아직 획득 없음"
+        if not lc.get("enabled"):
+            txt, col = "", DIM
+        elif not ocr_ok:
+            txt, col = "영역을 지정해 주세요 (눌러서 설정)", RED
+        elif getattr(self, "ocr_engine_bad", False):
+            txt, col = "글자 인식 기능을 쓸 수 없어요 (눌러서 확인)", RED
+        else:
+            states = []
+            for i in range(len(self.sessions)):
+                st = self.ocr_state.get(i)
+                if st and now - st[1] < 6:
+                    states.append(st[0])
+            if "error" in states:
+                txt, col = "인식 오류 — 눌러서 확인", RED
+            elif "blocked" in states:
+                txt, col = f"거상 창이 가려져 못 읽는 클라 있음 · {last}", NOPRICE
+            elif "ok" in states:
+                txt, col = f"읽는 중 · {last}", GREEN
+            elif "nowin" in states and len(set(states)) == 1:
+                txt, col = "거상 창을 찾는 중 (최소화·꺼짐)", NOPRICE
+            else:
+                txt, col = f"대기 중 (전투가 시작되면 읽음) · {last}", SUB
+        if len(txt) > 34:
+            txt = txt[:33] + "…"
+        if self.lb_ocr_state.cget("text") != txt or self.lb_ocr_state.cget("fg") != col:
+            self.lb_ocr_state.config(text=txt, fg=col)
+
+    # ------------------------------------------------------------ 500만 이상 획득 알림
+    def show_big_drop(self, name, val, i):
+        try:
+            host = self._outer
+            n = len([w for w in host.place_slaves() if getattr(w, "_bigdrop", False)])
+            who = f"[{self.sessions[i].name}] " if len(self.sessions) > 1 else ""
+            lb = tk.Label(host, text=f"★ {who}{name}  +{fmt_money_short(val)}", bg="#4a3a1a", fg=GOLD,
+                          font=F(11, True), padx=14, pady=4, highlightthickness=1, highlightbackground=GOLD)
+            lb._bigdrop = True
+            lb.place(relx=0.5, rely=0.42, y=n * 34, anchor="center")
+            lb.lift()
+            blink = {"k": 0}
+
+            def flash():
+                if not lb.winfo_exists():
+                    return
+                blink["k"] += 1
+                lb.config(bg="#6a5424" if blink["k"] % 2 else "#4a3a1a")
+                if blink["k"] < 8:
+                    lb.after(350, flash)
+            flash()
+            lb.after(7000, lb.destroy)
+        except Exception as ex:
+            print("big drop:", ex)
+
+    # ------------------------------------------------------------ 사냥터 (대표 몬스터 이름, 달력에만 표시)
+    def _paint_place_btn(self):
+        pl = self.settings.get("hunt_place") or ""
+        self.bt_place.config(text=f"◎ 사냥터: {pl}" if pl else "◎ 사냥터 입력", fg=(TEXT if pl else SUB))
+
+    def open_place_menu(self, widget):
+        m = tk.Menu(self.root, tearoff=0)
+        cur = self.settings.get("hunt_place") or ""
+        m.add_command(label="대표 몬스터 이름 입력…", command=self.ask_place)
+        recent = [p for p in self.settings.get("recent_places", []) if p]
+        if recent:
+            m.add_separator()
+            for p in recent[:8]:
+                m.add_command(label=("● " if p == cur else "   ") + p, command=lambda p=p: self.set_place(p))
+        if cur:
+            m.add_separator()
+            m.add_command(label="사냥터 비우기", command=lambda: self.set_place(""))
+        self._popup_under(widget, m)
+
+    def ask_place(self):
+        w = tk.Toplevel(self.root)
+        w.title("사냥터")
+        w.configure(bg=BG, padx=12, pady=10)
+        w.attributes("-topmost", True)
+        w.resizable(False, False)
+        x, y = self.root.winfo_pointerxy()
+        w.geometry(f"+{x - 80}+{y + 10}")
+        tk.Label(w, text="대표 몬스터 이름 (달력에 표시돼요)", bg=BG, fg=TEXT, font=F(10, True)).pack(anchor="w")
+        v = tk.StringVar(value=self.settings.get("hunt_place") or "")
+        en = tk.Entry(w, textvariable=v, width=22, font=F(11), bg=PANEL, fg=TEXT, insertbackground=TEXT, relief="flat")
+        en.pack(pady=6, fill="x")
+        en.focus_set()
+        en.select_range(0, "end")
+
+        def ok(_=None):
+            self.set_place(v.get().strip()[:20])
+            w.destroy()
+        bb = tk.Frame(w, bg=BG)
+        bb.pack(fill="x")
+        self._btn(bb, "저장 (Enter)", ok)
+        self._btn(bb, "취소", w.destroy, side="right", fg=SUB)
+        en.bind("<Return>", ok)
+
+    def set_place(self, place):
+        self.settings["hunt_place"] = place
+        if place:
+            rec = [p for p in self.settings.get("recent_places", []) if p != place]
+            self.settings["recent_places"] = ([place] + rec)[:8]
+        self.save_settings()
+        self._paint_place_btn()
+
+    # ------------------------------------------------------------ 사냥 리포트 저장 (프로그램 화면 캡처)
+    def save_report(self):
+        try:
+            from PIL import Image
+        except Exception:
+            self.notice("Pillow가 없어 리포트를 저장할 수 없어요", ms=5000)
+            return
+        r = self.root
+        r.lift()
+        r.update()
+        x, y, w, h = r.winfo_rootx(), r.winfo_rooty(), r.winfo_width(), r.winfo_height()
+
+        def shot():
+            try:
+                from detect import grab_window
+                hwnd = int(r.wm_frame(), 16) if r.wm_frame() else None
+                buf = grab_window(hwnd, x, y, w, h) if hwnd else grab(x, y, w, h)
+                if not buf:
+                    buf = grab(x, y, w, h)
+                if not buf:
+                    raise RuntimeError("화면을 받지 못함")
+                img = Image.frombuffer("RGBA", (w, h), buf, "raw", "BGRA", 0, 1).convert("RGB")
+                d = os.path.join(DATA, "리포트")
+                os.makedirs(d, exist_ok=True)
+                pl = self.settings.get("hunt_place") or ""
+                safe = re.sub(r'[\\/:*?"<>|]', "", pl)[:20]
+                path = os.path.join(d, time.strftime("사냥리포트_%Y%m%d_%H%M%S") + (f"_{safe}" if safe else "") + ".png")
+                img.save(path)
+                self._last_report = path
+                self.notice(f"리포트 저장됨 · {os.path.basename(path)} (리포트 폴더 열기: ⚙ 설정)", ms=8000)
+            except Exception as ex:
+                self.notice(f"리포트 저장 실패: {ex}", ms=6000)
+        r.after(150, shot)                               # 버튼 눌림 표시가 사라진 뒤 캡처
+
     def check_game_exit(self):
         """거상 창이 닫히면(접속 종료) 그 클라의 수익을 오늘 달력에 기입"""
         for i, sess in enumerate(self.sessions):
@@ -1422,7 +1574,7 @@ class App:
                 del self._alive_h[i]
                 if sess.running:
                     sess.pause()
-                got = self.ledger.credit(sess, self.db)
+                got = self.ledger.credit(sess, self.db, place=self.settings.get('hunt_place'))
                 self.autosave(reschedule=False)
                 if got:
                     self.notice(f"[{sess.name}] 거상 종료 — 오늘 수익에 {fmt_money_short(got)} 기입했어요 (▦ 달력)")
@@ -1502,6 +1654,8 @@ class App:
                 t += f"  ·  사냥 {fmt_hms(d['secs'])}"
             if d.get("battles"):
                 t += f"  ·  전투 {d['battles']}회"
+            if d.get("places"):
+                t += "  ·  사냥터 " + ", ".join(d["places"])
             if d.get("manual"):
                 t += "  ·  직접 수정함"
             return t
@@ -1519,6 +1673,10 @@ class App:
             v = tk.StringVar(value=f"{int(d.get('total', 0)):,}" if d else "")
             en = tk.Entry(e, textvariable=v, width=16, font=F(12), bg=PANEL, fg=TEXT, insertbackground=TEXT, relief="flat")
             en.pack(pady=6)
+            tk.Label(e, text="사냥터 (대표 몬스터, 여러 개면 쉼표로)", bg=BG, fg=SUB, font=F(9)).pack(anchor="w")
+            vp = tk.StringVar(value=", ".join(d.get("places") or []))
+            tk.Entry(e, textvariable=vp, width=22, font=F(10), bg=PANEL, fg=TEXT, insertbackground=TEXT,
+                     relief="flat").pack(pady=(2, 6), fill="x")
             en.focus_set()
             bb = tk.Frame(e, bg=BG)
             bb.pack(fill="x")
@@ -1529,6 +1687,7 @@ class App:
                 except ValueError:
                     return
                 self.ledger.set_manual(day, val)
+                self.ledger.set_places(day, [x.strip() for x in vp.get().split(",")])
                 e.destroy()
                 self._cal_draw()
 
@@ -1569,7 +1728,14 @@ class App:
                 num_col = RED if k == 0 else "#7fb3ff" if k == 6 else TEXT
                 cv.create_text(6, 4, text=str(dt.day), anchor="nw", fill=(num_col if inside else DIM), font=F(9, True))
                 if d and inside:
-                    cv.create_text(CW / 2, CH / 2 + 7, text=fmt_money_short(total), fill=GOLD, font=F(11, True))
+                    pls = d.get("places") or []
+                    cv.create_text(CW / 2, CH / 2 + (2 if pls else 7), text=fmt_money_short(total), fill=GOLD,
+                                   font=F(11, True))
+                    if pls:                               # 사냥터(대표 몬스터)
+                        ptxt = pls[0] if len(pls) == 1 else f"{pls[0]} 외 {len(pls) - 1}"
+                        if len(ptxt) > 9:
+                            ptxt = ptxt[:8] + "…"
+                        cv.create_text(CW / 2, CH - 9, text=ptxt, fill=SUB, font=F(7))
                     if d.get("secs"):
                         cv.create_text(CW - 5, 5, text=fmt_hms(d["secs"])[:-3], anchor="ne", fill=DIM, font=F(7))
                 cv.bind("<Enter>", lambda e, day=day: lb_info.config(text=info(day), fg=SUB))
@@ -1802,6 +1968,7 @@ class App:
         """별도 스레드: 클라별 메시지 영역을 주기적으로 OCR → 새 줄에서 아이템 찾기 → loot_q"""
         eng = WinOcr()
         self.ocr_status = "OCR 사용 가능" if eng.ok else eng.err
+        self.ocr_engine_bad = not eng.ok
         if eng.ok and not eng.pil:
             self.ocr_status += " (Pillow 없음: 확대·반전 안 됨)"
         trackers = {}
@@ -1839,6 +2006,7 @@ class App:
                     idle.discard(i)
                     rect = self.wins.abs_rect(i, rel)    # 거상 창 위치를 따라감
                     if not rect:
+                        self.loot_q.put(("nowin", i, None))
                         continue                          # 창이 없거나 최소화
                     try:
                         lines = eng.read(rect, int(lc.get("scale", 3)), bool(cfg.get("invert")),
@@ -1848,6 +2016,7 @@ class App:
                         self.loot_q.put(("error", i, str(ex)))
                         continue
                     if lines is None:
+                        self.loot_q.put(("blocked", i, None))   # 거상 창이 가려졌는데 그려 받기도 안 됨
                         continue
                     tr = trackers.get(key)
                     if tr is None:
@@ -1951,8 +2120,12 @@ class App:
                 kind, i = msg[0], msg[1]
                 if kind == "lines":
                     self.ocr_lines[i] = msg[2]
+                    self.ocr_state[i] = ("ok", time.monotonic())
+                elif kind in ("blocked", "nowin"):
+                    self.ocr_state[i] = (kind, time.monotonic())
                 elif kind == "error":
                     self.ocr_lines[i] = [f"(오류) {msg[2]}"]
+                    self.ocr_state[i] = ("error", time.monotonic(), msg[2])
                 elif kind == "party_dup":            # 여러 클라에 같은 획득 메시지 = 같은 파티 → 파티 묶음 자동 켜기
                     if not self.settings.get("party") and not self.settings.get("party_auto_done"):
                         self.settings["party"] = True
@@ -1967,6 +2140,7 @@ class App:
                                     ms=10000)
                 elif kind == "idle":
                     self.ocr_lines[i] = ["(전투 중이 아니라 쉬는 중 — 전투가 시작되면 읽기 시작해요)"]
+                    self.ocr_state[i] = ("idle", time.monotonic())
                 elif kind == "loot" and i < len(self.sessions):
                     r, line = msg[2], msg[3]
                     name, qty, known = r[0], r[1], r[2]
@@ -1975,6 +2149,10 @@ class App:
                         self.db.set_price(name, 0, kind, user=False)
                     self.sessions[i].add_loot(name, qty)
                     self.loot_log.appendleft((time.strftime("%H:%M:%S"), i, name, qty, line))
+                    self.last_loot = (time.strftime("%H:%M"), name, i)
+                    val = self.db.price(name) * qty
+                    if val >= 5_000_000:                   # 500만 이상 → 화면에 크게 알림
+                        self.show_big_drop(name, val, i)
                     changed = True
         except queue.Empty:
             pass
@@ -2442,6 +2620,7 @@ class App:
         ocr_ok = lc["enabled"] and bool(self.ocr_effective(self.cur)[0].get("rel"))
         self._set_lamp(self.lamp_det, det_ok, "전투감지" if (det_ok or not dc["enabled"]) else "전투감지 미설정")
         self._set_lamp(self.lamp_ocr, ocr_ok, "전리품인식" if (ocr_ok or not lc["enabled"]) else "전리품인식 미설정")
+        self._paint_ocr_state(ocr_ok, lc)
         self.lb_battles.config(text=str(s.battles))
         if s.battle_active:
             cur = s.battle_time() - getattr(s, "_battle_start_acc", 0)
@@ -3040,7 +3219,7 @@ class App:
         self._stop_tray()
         for ss in self.sessions:                         # 프로그램을 꺼도 그날 수익은 달력에 남게
             try:
-                self.ledger.credit(ss, self.db)
+                self.ledger.credit(ss, self.db, place=self.settings.get('hunt_place'))
             except Exception:
                 pass
         self.autosave(reschedule=False)

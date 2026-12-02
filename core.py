@@ -378,8 +378,9 @@ class DailyLedger:
             s.credited = now
             self.save()
 
-    def credit(self, s, db, day=None):
-        """세션에서 아직 기입 안 한 몫(+맡아 둔 몫)을 오늘 날짜에 더함. 더한 금액 반환"""
+    def credit(self, s, db, day=None, place=None):
+        """세션에서 아직 기입 안 한 몫(+맡아 둔 몫)을 오늘 날짜에 더함. 더한 금액 반환
+        place = 사냥터(대표 몬스터 이름) → 그날 기록에 함께 남김"""
         now, delta = self._delta(s, db)
         for k, v in (self.days.pop("_pending", None) or {}).items():
             delta[k] = delta.get(k, 0) + int(v)
@@ -389,9 +390,18 @@ class DailyLedger:
         d = self.days.setdefault(day, {"total": 0, "sang": 0, "yuk": 0, "secs": 0, "battles": 0})
         for k, v in delta.items():
             d[k] = max(0, int(d.get(k, 0)) + v)
+        if place and delta.get("total", 0) > 0:
+            pl = d.setdefault("places", [])
+            if place not in pl:
+                pl.append(place)
         s.credited = now
         self.save()
         return delta["total"]
+
+    def set_places(self, day, places):
+        d = self.days.setdefault(day, {"total": 0, "sang": 0, "yuk": 0, "secs": 0, "battles": 0})
+        d["places"] = [p for p in places if p]
+        self.save()
 
     def set_manual(self, day, total):
         if total is None:
