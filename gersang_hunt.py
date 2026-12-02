@@ -332,6 +332,8 @@ class App:
             self.settings["size_reset_016"] = True
         size = self.settings.get("size")
         self.root.minsize(620, 240)
+        self._last_pos = list(pos)                       # 저장해 둔 마지막 위치 (화면에 뜨기 전 잘못 덮어쓰지 않게)
+        self._last_size = list(size) if size else None
         if size:
             self.root.geometry(f"{size[0]}x{size[1]}+{pos[0]}+{pos[1]}")
         else:
@@ -341,6 +343,7 @@ class App:
         self._build_menu()
         self.root.after(50, self.show_in_taskbar)
         self.root.after(300, self.keep_on_screen)           # 저장된 위치가 화면 밖이면 안으로
+        self.root.bind("<Configure>", self._remember_geom, add="+")   # 옮기거나 크기 바꿀 때마다 위치 기억
         threading.Thread(target=self.yuk_live_worker, daemon=True).start()   # 육의전 가격 실시간 반영
         self.root.after(20000, self.cleanup_data)                             # 오래된 기록 파일 정리
 
@@ -650,6 +653,8 @@ class App:
         except Exception:
             self.root.iconify()                       # 트레이를 못 쓰면 최소화로 대신
             return
+        self._remember_geom()
+        self.save_settings()
         self.autosave(reschedule=False)
         for w in (self.root.winfo_children()):    # 열려 있던 설정·목록 창은 닫음
             if isinstance(w, tk.Toplevel):
@@ -3242,10 +3247,29 @@ class App:
         self._chip_sig = None
 
     # ------------------------------------------------------------ 저장/종료
-    def save_settings(self):
-        self.settings["pos"] = [self.root.winfo_x(), self.root.winfo_y()]
+    def _remember_geom(self, e=None):
+        """창이 실제로 화면에 보일 때만 위치·크기를 기억 (숨김·트레이·켜지는 중에는 0,0 으로 잘못 저장되던 문제)"""
+        r = self.root
+        try:
+            if e is not None and e.widget is not r:
+                return
+            if not r.winfo_viewable() or r.state() != "normal":
+                return
+            x, y, w, h = r.winfo_x(), r.winfo_y(), r.winfo_width(), r.winfo_height()
+        except tk.TclError:
+            return
+        if w < 50 or h < 50:
+            return
+        self._last_pos = [x, y]
         if getattr(self, "_resized", False):
-            self.settings["size"] = [self.root.winfo_width(), self.root.winfo_height()]
+            self._last_size = [w, h]
+
+    def save_settings(self):
+        self._remember_geom()
+        if getattr(self, "_last_pos", None):
+            self.settings["pos"] = list(self._last_pos)
+        if getattr(self, "_last_size", None):
+            self.settings["size"] = list(self._last_size)
         try:
             save_json(P_SETTINGS, self.settings)
         except OSError:
