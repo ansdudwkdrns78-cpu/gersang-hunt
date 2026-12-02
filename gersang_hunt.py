@@ -41,7 +41,9 @@ def _read_seed_version():
 
 SEED_VERSION = _read_seed_version()
 UPDATE_INTERVAL_MS = 1 * 60 * 60 * 1000   # 실행 중에도 1시간마다 새 버전·새 시세 확인
-YUK = "#7fb3ff"   # 육의전 표시색
+YUK = "#ff5a5a"   # 육의전 표시색 (빨강) · 상재 = GOLD(노랑) · 거래불가 = 흰색
+NOTRADE = "#f1f1f1"
+NOPRICE = "#ff9f43"  # 단가 미등록 (주황)
 
 if getattr(sys, "frozen", False):
     BASE = os.path.dirname(sys.executable)
@@ -473,10 +475,16 @@ class App:
         self.v_party = tk.BooleanVar(value=bool(self.settings.get("party")))
         tk.Checkbutton(head, text="파티 묶음", variable=self.v_party, command=self.toggle_party,
                        bg=PANEL, fg=TEXT, selectcolor=CHIP, activebackground=PANEL, activeforeground=TEXT,
-                       font=F(8), cursor="hand2").pack(side="right", padx=6)
+                       font=F(8), cursor="hand2").pack(side="left", padx=6)
         self.dot = tk.Canvas(head, width=10, height=10, bg=PANEL, highlightthickness=0)
         self.dot_id = self.dot.create_oval(1, 1, 9, 9, fill=DIM, outline="")
-        self.dot.pack(side="right")
+        self.dot.pack(side="left")
+        sumf = tk.Frame(head, bg=PANEL)                    # 오른쪽: 9종 · 17개 · 합계 1,652만
+        sumf.pack(side="right", padx=8)
+        self.lb_loot_sum = tk.Label(sumf, text="", bg=PANEL, fg=SUB, font=F(8))
+        self.lb_loot_sum.pack(side="left")
+        self.lb_loot_total = tk.Label(sumf, text="", bg=PANEL, fg=GOLD, font=F(9, True))
+        self.lb_loot_total.pack(side="left")
         self._draggable(head)
         self.chips = tk.Frame(p, bg=PANEL, height=40)
         self.chips.pack(fill="both", expand=True, padx=6, pady=(2, 5))
@@ -1461,7 +1469,7 @@ class App:
         grid = tk.Frame(w, bg=BG)
         grid.pack(pady=(8, 4))
         for k, name in enumerate("일월화수목금토"):
-            tk.Label(grid, text=name, bg=BG, fg=(RED if k == 0 else YUK if k == 6 else SUB),
+            tk.Label(grid, text=name, bg=BG, fg=(RED if k == 0 else "#7fb3ff" if k == 6 else SUB),
                      font=F(9, True)).grid(row=0, column=k, pady=(0, 3))
         cells = []
         for r in range(6):
@@ -1550,7 +1558,7 @@ class App:
                 is_today = dt == today
                 cv.config(bg=(PANEL if inside else BG), highlightbackground=(GOLD if is_today else BORDER),
                           highlightthickness=(2 if is_today else 1))
-                num_col = RED if k == 0 else YUK if k == 6 else TEXT
+                num_col = RED if k == 0 else "#7fb3ff" if k == 6 else TEXT
                 cv.create_text(6, 4, text=str(dt.day), anchor="nw", fill=(num_col if inside else DIM), font=F(9, True))
                 if d and inside:
                     cv.create_text(CW / 2, CH / 2 + 7, text=fmt_money_short(total), fill=GOLD, font=F(11, True))
@@ -2526,13 +2534,31 @@ class App:
             self.lb_profit_delta.config(text="")
             st["delta_until"] = 0
 
+    # 값어치 등급별 태그 색 (배경, 금액 글자색, 테두리)
+    TAG_TIERS = ((5_000_000, "#4a3a1a", "#f0c46a", "#f0c46a"),
+                 (1_000_000, "#34284a", "#be96ff", "#be96ff"),
+                 (100_000, "#1c3a46", "#6ec8e6", "#465060"),
+                 (1, "#2d3139", "#c8ccd4", "#464b56"),
+                 (0, "#26282d", "#6e727a", "#3c4049"))
+
+    def _kind_color(self, name):
+        if self.db.items.get(name, {}).get("kind") == "거래불가":
+            return NOTRADE
+        if not self.db.price(name):
+            return NOPRICE
+        return YUK if self.db.kind(name) == "육의전" else GOLD
+
     def render_chips(self):
         loot = self.view_loot()
-        items = sorted(loot.items(), key=lambda kv: -self.db.price(kv[0]) * kv[1])
-        sig = ("party" if self.party_on() else self.cur, tuple(items))
+        items = sorted(loot.items(), key=lambda kv: (-self.db.price(kv[0]) * kv[1], kv[0]))   # 수익 큰 순서
+        sig = ("party" if self.party_on() else self.cur, tuple(items),
+               tuple(self.db.price(n) for n, _ in items))
         if sig == self._chip_sig:
             return
         self._chip_sig = sig
+        total = sum(self.db.price(n) * q for n, q in items)
+        self.lb_loot_sum.config(text=(f"{len(items)}종 · {sum(q for _, q in items):,}개 · 합계 " if items else ""))
+        self.lb_loot_total.config(text=fmt_money_short(total) if items else "")
         for w in self.chips.winfo_children():
             w.destroy()
         self._chip_widgets = []
@@ -2541,58 +2567,76 @@ class App:
             self._chip_widgets.append(lb)
             self._layout_chips()
             return
+        from tkinter import font as tkfont
+        fn, fv, fb = F(9), F(9, True), F(7, True)
+        mn, mv = tkfont.Font(font=fn), tkfont.Font(font=fv)
+        H, TOP = 24, 7                                   # 태그 높이, 위쪽 여유(수량 배지)
         for name, qty in items:
-            c = tk.Frame(self.chips, bg=CHIP, cursor="hand2")
-            # 이름은 줄이지 않고 다 보여줌 — 길면 두 줄로 나눔
-            a = tk.Label(c, text=name, bg=CHIP, fg=TEXT, font=F(8), wraplength=84, justify="center")
-            if self.db.items.get(name, {}).get("kind") == "거래불가":
-                col = DIM
-            else:
-                col = (YUK if self.db.kind(name) == "육의전" else GOLD) if self.db.price(name) else RED
-            b = tk.Label(c, text=f"x{qty:,}", bg=CHIP, fg=col, font=F(8))
-            a.pack(padx=4, pady=(2, 0), expand=True, anchor="s")
-            b.pack(pady=(0, 2), expand=True, anchor="n")
-            for w in (c, a, b):
-                w.bind("<Button-3>", lambda e, n=name: (self.open_chip_edit(n), "break")[1])
+            val = self.db.price(name) * qty
+            bg, fg, ol = next((b, f, o) for th, b, f, o in self.TAG_TIERS if val >= th)
+            vtxt = fmt_money_short(val) if val else "0원"
+            wn, wv = mn.measure(name), mv.measure(vtxt)
+            w = 20 + wn + 8 + wv + 12
+            badge = qty > 1
+            cw = w + (8 if badge else 2)
+            c = tk.Canvas(self.chips, width=cw, height=H + TOP, bg=PANEL, highlightthickness=0, cursor="hand2")
+            r = H / 2
+            y0, y1 = TOP, TOP + H - 1
+            pts = [1 + r, y0, w - r, y0, w, y0, w, y0 + r, w, y1 - r, w, y1, w - r, y1, 1 + r, y1,
+                   1, y1, 1, y1 - r, 1, y0 + r, 1, y0]
+            c.create_polygon(pts, smooth=True, fill=bg, outline=ol, width=1)
+            kc = self._kind_color(name)
+            c.create_oval(9, y0 + H / 2 - 3.5, 16, y0 + H / 2 + 3.5, fill=kc, outline="")
+            c.create_text(20, y0 + H / 2, text=name, anchor="w", fill=TEXT, font=fn)
+            c.create_text(20 + wn + 8, y0 + H / 2, text=vtxt, anchor="w", fill=fg, font=fv)
+            if badge:
+                bx = w - 4
+                c.create_oval(bx - 8, 0, bx + 8, 15, fill="#e65050", outline="")
+                c.create_text(bx, 7.5, text=str(qty) if qty < 100 else "99+", fill="#ffffff", font=fb)
+            c.bind("<Button-3>", lambda e, n=name: (self.open_chip_edit(n), "break")[1])
+            c._size = (cw, H + TOP)
             self._chip_widgets.append(c)
         self._layout_chips()
 
     def _layout_chips(self):
-        """칩을 왼쪽부터 채우고 줄이 넘치면 다음 줄로 (흐름 배치). 칸 높이도 내용에 맞춤"""
+        """태그를 왼쪽부터(수익 큰 순서) 채우고 줄이 넘치면 다음 줄로. 창은 그대로, 넘치면 휠로 스크롤"""
         if not getattr(self, "_chip_widgets", None):
             return
         width = max(60, self.chips.winfo_width())
-        gap = 4
-        for c in self._chip_widgets:
-            c.update_idletasks()
-        chips = [c for c in self._chip_widgets if isinstance(c, tk.Frame)]
-        if chips:
-            # 모든 칩을 같은 크기로: 가장 큰 칩(긴 이름은 두 줄)에 맞춤
-            cw = max(c.winfo_reqwidth() for c in chips)
-            ch = max(c.winfo_reqheight() for c in chips)
-            per_row = max(1, (width + gap) // (cw + gap))
-            rows = (len(chips) + per_row - 1) // per_row
-            need = rows * ch + (rows - 1) * gap
-            view = max(ch, self.chips.winfo_height())
+        gx, gy = 6, 2
+        tags = [c for c in self._chip_widgets if isinstance(c, tk.Canvas)]
+        if tags:
+            pos, x, y, row_h = [], 0, 0, 0
+            for c in tags:
+                cw, ch = c._size
+                if x and x + cw > width:
+                    x, y = 0, y + row_h + gy
+                    row_h = 0
+                pos.append((x, y))
+                x += cw + gx
+                row_h = max(row_h, ch)
+            need = y + row_h
+            view = max(row_h, self.chips.winfo_height())
             prev = getattr(self, "_chip_count", 0)
-            self._chip_count = len(chips)
-            self._chip_step = ch + gap
+            self._chip_count = len(tags)
+            self._chip_step = row_h + gy
             self._chip_max = max(0, need - view)
             off = getattr(self, "_chip_off", 0)
-            if len(chips) > prev and prev:                # 새 전리품이 생기면 맨 아래(새 칩)가 보이게
+            if len(tags) > prev and prev:                 # 새 전리품이 생기면 맨 아래가 보이게
                 off = self._chip_max
             off = min(max(0, off), self._chip_max)
             self._chip_off = off
-            for i, c in enumerate(chips):
-                r, k = divmod(i, per_row)
-                c.place(x=k * (cw + gap), y=r * (ch + gap) - off, width=cw, height=ch)
+            for c, (cx, cy) in zip(tags, pos):
+                c.place(x=cx, y=cy - off)
                 if not getattr(c, "_wheel", False):
                     self._bind_wheel(c)
                     c._wheel = True
-            self._chip_more(len(chips), per_row, view, off, need)
-            need = ch                                     # 칸 높이는 한 줄 기준 — 창이 커지지 않고 안에서 스크롤
+            above = sum(1 for _, cy in pos if cy + row_h <= off)
+            below = sum(1 for _, cy in pos if cy >= off + view)
+            self._chip_more2(above, below, need > view)
+            need = row_h                                  # 칸 높이는 한 줄 기준 — 창이 커지지 않고 안에서 스크롤
         else:
-            x = y = row_h = 0
+            row_h = 0
             for c in self._chip_widgets:
                 c.place(x=0, y=0)
                 row_h = max(row_h, c.winfo_reqheight())
@@ -2615,8 +2659,8 @@ class App:
                              self._chip_max)
         self._layout_chips()
 
-    def _chip_more(self, n, per_row, view, off, need):
-        """안 보이는 전리품이 있으면 오른쪽 아래에 '▼ 더 보기' 표시 (마우스 휠로 스크롤)"""
+    def _chip_more2(self, above, below, overflow):
+        """안 보이는 전리품이 있으면 오른쪽 아래에 '▼ N개 더' 표시 (휠로 스크롤, 누르면 맨 아래/맨 위)"""
         lb = getattr(self, "_lb_more", None)
         if lb is None or not lb.winfo_exists():
             lb = self._lb_more = tk.Label(self.chips, bg=CHIP, fg=GOLD, font=F(8, True), padx=5)
@@ -2624,12 +2668,9 @@ class App:
             lb.bind("<Button-1>", lambda e: (setattr(self, "_chip_off", getattr(self, "_chip_max", 0)
                                                      if getattr(self, "_chip_off", 0) < getattr(self, "_chip_max", 0)
                                                      else 0), self._layout_chips()))
-        if need <= view:
+        if not overflow or not (above or below):
             lb.place_forget()
             return
-        step = max(1, self._chip_step)
-        above = int(off // step) * per_row
-        below = max(0, n - above - int(view // step) * per_row)
         txt = (f"▼ {below}개 더" if below else "") + ("  " if below and above else "") + (f"▲ {above}개" if above else "")
         lb.config(text=txt + "  (휠)")
         lb.place(relx=1.0, rely=1.0, anchor="se")
