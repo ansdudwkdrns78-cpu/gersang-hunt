@@ -2392,8 +2392,8 @@ class App:
 
     # ------------------------------------------------------------ 전리품 그림 인식 (화면 위쪽 가운데 '획득 아이템 칸')
     IMG_DEFAULT_REL = [300, 0, 424, 120]       # 1024x768 거상 창 기준 (칸이 가운데 정렬로 늘어남)
-    IMG_MAX_DIFF = 20                          # 아이템 그림과 차이가 이보다 작아야 인정 (맞는 그림 8~16, 틀린 그림 20~)
-    IMG_MIN_GAP = 4.0                          # 1등과 2등 차이가 이보다 커야 인정 (맞는 그림은 보통 10 이상)
+    IMG_MAX_DIFF = 65                          # 아이템 그림과 차이가 이보다 작아야 인정 (맞는 그림 13~61)
+    IMG_MIN_GAP = 7.0                          # 1등과 2등 차이가 이보다 커야 인정 (맞는 그림은 보통 9 이상)
 
     def img_rel(self, i):
         c = self.settings.setdefault("loot_img", {}).setdefault("clients", {}).get(str(i)) or {}
@@ -2430,7 +2430,7 @@ class App:
             crop = img.crop((x, y, x + sz, y + sz))
             if not occupied(crop):
                 names.append(None)
-                info.append((None, 999, None))
+                info.append((None, 999, None, []))
                 continue
             name, diff, gap, alts = idb.match_at(img, x, y, sz)
             pick = ""
@@ -2450,9 +2450,9 @@ class App:
             ok = name and diff <= self.IMG_MAX_DIFF and gap >= self.IMG_MIN_GAP
             notes.append(f"{name}(차이 {diff:.1f}·여유 {gap:.1f}{pick}{'' if ok else '·불확실'})")
             names.append(name if ok else None)
-            info.append((name if ok else None, diff, crop))
+            info.append((name if ok else None, diff, crop, alts))
         if fz is not None:
-            fz.set_frame(time.monotonic(), [(n, c) for n, _, c in info])
+            fz.set_frame(time.monotonic(), [(n, c) for n, _, c, _ in info])
         tr = img_trackers.get(i)
         if tr is None:
             tr = img_trackers[i] = SlotTracker()
@@ -2473,9 +2473,9 @@ class App:
             self.ocr_debug(i, "  [그림] 칸: " + (" | ".join(notes) if notes else "(없음)") + (f" · 캡처 {shot}" if shot else ""))
         added = tr.feed(names)
         for k, name in enumerate(added):
-            _, diff, crop = info[tr.add_from + k]
+            _, diff, crop, alts = info[tr.add_from + k]
             if fz is not None:
-                self._fuse_emit(i, fz.add_image(time.monotonic(), name, diff, crop), xdedup, dbg)
+                self._fuse_emit(i, fz.add_image(time.monotonic(), name, diff, crop, alts), xdedup, dbg)
             else:
                 self._fuse_emit(i, [(name, "그림", None)], xdedup, dbg)
 
@@ -2492,6 +2492,8 @@ class App:
                 continue
             if dbg:
                 self.ocr_debug(i, f"  [추가·{src}] {name}")
+            if name not in self.db.items and name + "(거래불가)" in self.db.items:
+                name = name + "(거래불가)"                  # 배운 그림 이름(기본 이름) → 시세표의 거래불가 이름으로
             if name in self.db.items or "(거래불가)" not in name:
                 item = (name, 1, True)
             else:                                        # 시세표에 없는 거래불가 → 기본 아이템 상재가로

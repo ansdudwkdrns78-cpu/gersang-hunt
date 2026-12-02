@@ -272,7 +272,7 @@ class IconDB:
                 self._arr = (names, np.stack([self.templates[n] for n in names]) if names else None)
             return self._arr
 
-    def match_at(self, img, x, y, sz, top=30):
+    def match_at(self, img, x, y, sz, top=80):
         """칸 위치(x, y, 크기)의 그림을 모든 아이템 그림과 비교 → (이름, 차이, 2등과의 차이, 그림이 같은 이름들).
         28칸 크기로 줄인 뒤 ±4칸씩 옮겨 가며 가장 잘 맞는 위치에서 비교 (그림이 칸 가운데에서 벗어나도 찾음).
         칸 안의 어두운 바닥은 검은색으로 보고 비교 (거타 그림도 배경이 검은색)"""
@@ -301,16 +301,33 @@ class IconDB:
         if hit and hit[0] is T:
             return hit[1]
 
+        def quick(cs, shifts):
+            """빠른 1차 비교 (전체 색 차이만) → 후보 고르기용"""
+            best = np.full(len(T), 1e9, dtype=np.float32)
+            for cc in cs:
+                for dy, dx in shifts:
+                    win = cc[R + dy:R + dy + 28, R + dx:R + dx + 28]
+                    np.minimum(best, np.abs(T - win).mean(axis=(1, 2, 3)), out=best)
+            return best
+
         def diff(cs, idx, shifts):
+            """전체 색 차이 + 칸에 보이는 물체 부분의 색 차이.
+            물체 부분 차이를 더해서, 어두운 그림(검은 안대 등)이 아무 칸과나 비슷하게 나오는 것을 막음"""
             sub = T if idx is None else T[idx]
             best = np.full(len(sub), 1e9, dtype=np.float32)
             for cc in cs:
                 for dy, dx in shifts:
                     win = cc[R + dy:R + dy + 28, R + dx:R + dx + 28]
-                    np.minimum(best, np.abs(sub - win).mean(axis=(1, 2, 3)), out=best)
+                    cb = win.sum(axis=2) > 0
+                    d = np.abs(sub - win)
+                    v = d.mean(axis=(1, 2, 3))
+                    n = int(cb.sum())
+                    if n:
+                        v = v + d[:, cb, :].sum(axis=(1, 2)) / (3 * n)
+                    np.minimum(best, v, out=best)
             return best
 
-        coarse = diff([c], None, [(dy, dx) for dy in range(-R, R + 1, 2) for dx in range(-R, R + 1, 2)])
+        coarse = quick([c], [(dy, dx) for dy in range(-R, R + 1, 2) for dx in range(-R, R + 1, 2)])
         idx = np.argsort(coarse)[:top]
         cs = [c, prep(ph, 0), prep(0, ph), prep(ph, ph)]
         fine = diff(cs, idx, [(dy, dx) for dy in range(-R, R + 1) for dx in range(-R, R + 1)])
@@ -319,7 +336,7 @@ class IconDB:
         t0 = T[idx[order[0]]]
         alts, g = [names[idx[order[0]]]], 999.0
         for o in order[1:]:                              # 그림이 똑같은 아이템(낡은~, 거래불가 등)은 따로 모아 둠
-            if float(fine[o]) - b < 6 and float(np.abs(T[idx[o]] - t0).mean()) < 5:
+            if float(fine[o]) - b < 12 and float(np.abs(T[idx[o]] - t0).mean()) < 5:
                 alts.append(names[idx[o]])
                 continue
             g = float(fine[o]) - b

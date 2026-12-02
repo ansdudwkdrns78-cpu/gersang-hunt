@@ -19,7 +19,7 @@ def text_conf(why):
 
 
 class LootFuser:
-    IMG_SURE = 12.0          # 그림 차이가 이보다 작으면 그림을 믿음
+    IMG_SURE = 40.0          # 그림 차이가 이보다 작으면 그림을 믿음
 
     def __init__(self, hold_img=2.5, hold_txt=3.0, window=4.0, text_min=0.75):
         self.hold_img = hold_img
@@ -29,8 +29,9 @@ class LootFuser:
         self.ev = []                 # dict(t, src, name, diff/conf, crop, done)
         self.frame = None            # (t, [(이름 또는 None, crop)]) 마지막 그림 화면
 
-    def add_image(self, t, name, diff, crop=None):
-        e = {"t": t, "src": "img", "name": name, "diff": diff, "crop": crop, "done": False}
+    def add_image(self, t, name, diff, crop=None, alts=None):
+        e = {"t": t, "src": "img", "name": name, "diff": diff, "crop": crop, "done": False,
+             "alts": {base_name(a) for a in (alts or [name])}}
         self.ev.append(e)
         return self._pair_same(e)
 
@@ -42,6 +43,7 @@ class LootFuser:
 
     def set_frame(self, t, slots):
         self.frame = (t, slots)
+        self.frames = [f for f in getattr(self, "frames", []) if t - f[0] <= 6] + [(t, slots)]
 
     def _open(self, src, t):
         return [e for e in self.ev if e["src"] == src and not e["done"] and abs(e["t"] - t) <= self.window]
@@ -50,7 +52,8 @@ class LootFuser:
         """반대쪽에 같은 이름이 기다리고 있으면 바로 짝 → [(이름, 출처, 배울것)]"""
         other = "txt" if e["src"] == "img" else "img"
         for o in self._open(other, e["t"]):
-            if base_name(o["name"]) == base_name(e["name"]):
+            img_, txt_ = (e, o) if e["src"] == "img" else (o, e)
+            if base_name(txt_["name"]) in img_.get("alts", {base_name(img_["name"])}):
                 img, txt = (e, o) if e["src"] == "img" else (o, e)
                 return [self._emit_pair(img, txt)]
         for o in self.ev:                               # 반대쪽이 먼저 혼자 세어졌으면 (늦게 도착) → 같은 획득, 다시 세지 않음
@@ -62,7 +65,9 @@ class LootFuser:
 
     def _emit_pair(self, img, txt):
         img["done"] = txt["done"] = True
-        same = base_name(img["name"]) == base_name(txt["name"])
+        same = base_name(txt["name"]) in img.get("alts", {base_name(img["name"])})
+        if same and base_name(txt["name"]) != base_name(img["name"]):
+            img = dict(img, name=txt["name"].replace("(거래불가)", "").strip())   # 그림이 같은 아이템 → 글자로 고름
         if same:
             # (거래불가) 구분은 그림으로 알 수 없으니 글자를 따름
             name = txt["name"] if "(거래불가)" in txt["name"] and txt["conf"] >= 0.9 else img["name"]
@@ -95,15 +100,19 @@ class LootFuser:
                 out.append((e["name"], "그림", None))
             elif e["conf"] >= self.text_min:
                 learn = None
-                if self.frame and abs(self.frame[0] - e["t"]) <= 3:
-                    unknown = [c for n, c in self.frame[1] if n is None and c is not None]
-                    # 같은 때 글자로만 센 것들 (줄 순서 = 칸 순서)
-                    grp = [x for x in self.ev if x["src"] == "txt" and abs(x["t"] - e["t"]) <= 1.5
-                           and (x is e or (x["done"] and x.get("solo")) or not x["done"])]
-                    grp.sort(key=lambda x: (x["t"], x.get("seq", 0)))
-                    if len(unknown) == len(grp) and e in grp and e["conf"] >= 1.0:
-                        # (거래불가)는 그림이 기본 아이템과 같아서 기본 이름으로 배움
-                        learn = (e["name"].replace("(거래불가)", "").strip(), unknown[grp.index(e)])
+                grp = [x for x in self.ev if x["src"] == "txt" and abs(x["t"] - e["t"]) <= 1.5
+                       and (x is e or (x["done"] and x.get("solo")) or not x["done"])]
+                grp.sort(key=lambda x: (x["t"], x.get("seq", 0)))
+                if e["conf"] >= 1.0 and e in grp:
+                    # 글자 시각 근처 화면 중, 모르는 칸 수 = 같은 때 글자로만 센 수 인 화면 → 순서대로 짝
+                    for ft, slots in sorted(getattr(self, "frames", []), key=lambda f: abs(f[0] - e["t"])):
+                        if abs(ft - e["t"]) > 3:
+                            break
+                        unknown = [c for n, c in slots if n is None and c is not None]
+                        if unknown and len(unknown) == len(grp):
+                            # (거래불가)는 그림이 기본 아이템과 같아서 기본 이름으로 배움
+                            learn = (e["name"].replace("(거래불가)", "").strip(), unknown[grp.index(e)])
+                            break
                 out.append((e["name"], "글자", learn))
         self.ev = [e for e in self.ev if t - e["t"] < 30 and (not e["done"] or (e.get("solo") and t - e["t"] <= self.window))]
         return out
