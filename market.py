@@ -61,18 +61,23 @@ def yuk_price(name, timeout=8):
         for v in (q, q.replace("雷", "雷"), q.replace("雷", "雷")):
             if v not in tries:
                 tries.append(v)
-    err = ""
+    err, ok_any = "", False
     for q in tries:
         try:
-            p = parse(_get(q, timeout), base)
+            html = _get(q, timeout)
         except Blocked:
             raise
         except Exception as ex:
             err = str(ex)
             continue
+        if "listData" not in html.replace('\\"', '"'):
+            err = "거타 페이지를 읽지 못함"
+            continue
+        ok_any = True
+        p = parse(html, base)
         if p:
             return p, ""
-    return None, err
+    return None, ("" if ok_any else (err or "조회 실패"))
 
 
 # ---------------------------------------------------------------- 거타 던전 도감 → 전체 드랍 아이템 + 상점 판매가

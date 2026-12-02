@@ -1516,12 +1516,17 @@ class App:
         return None
 
     def _bag_fetch(self, name, pos):
+        err = ""
         try:
             from market import yuk_price
-            price, _ = yuk_price(name)
-        except Exception:
-            price = None
-        self.yuk_live[name] = (price or 0, time.strftime("%H:%M"))
+            price, err = yuk_price(name)
+        except Exception as ex:
+            price, err = None, f"접속 거부 ({ex})"
+        if err and not price:                       # 조회 자체가 안 됨 ≠ 매물 없음
+            self.yuk_fail = (err, time.strftime("%H:%M"))
+        else:
+            self.yuk_fail = None
+            self.yuk_live[name] = (price or 0, time.strftime("%H:%M"))
         self.root.after(0, lambda: self._bag_show(name, pos, refresh=True))
 
     def _bag_show(self, name, pos, refresh=False):
@@ -1544,11 +1549,16 @@ class App:
         w._name = name
         live = self.yuk_live.get(name)
         sang = self.db.sang_price(name)
+        fail = getattr(self, "yuk_fail", None)
         w._t.config(text=name)
         if live and live[0]:
             w._p.config(text=f"육의전 {fmt_money_short(live[0])}  ({live[1]})", fg=YUK)
         elif live:
             w._p.config(text="육의전 매물 없음", fg=SUB)
+        elif fail:                                  # 거타 조회가 안 될 때: 시세표에 있는 육의전 가격을 대신
+            tp = self.db.price(name) if self.db.kind(name) == "육의전" else 0
+            w._p.config(text=(f"육의전 {fmt_money_short(tp)} (시세표 · 실시간 조회 안 됨)" if tp
+                              else "육의전 실시간 조회 안 됨"), fg=(YUK if tp else NOPRICE))
         else:
             w._p.config(text="육의전 조회 중…", fg=SUB)
         w._s.config(text=f"상재 {fmt_money_short(sang)}" if sang else "상재가 없음")
@@ -1624,6 +1634,16 @@ class App:
         bad = [n for n, v in self.db.items.items()
                if v.get("kind") in ("직접입력", "") and not v.get("price") and not v.get("user") and n not in seed_names]
         changed = False
+        try:                                        # 예전 버전이 시세표를 합치며 빠뜨린 상재가 채우기
+            seed = PriceDB(sp) if os.path.exists(sp) else None
+        except Exception:
+            seed = None
+        if seed:
+            for n, sv in seed.items.items():
+                v = self.db.items.get(n)
+                if v is not None and sv.get("sang") and not v.get("sang"):
+                    v["sang"] = sv["sang"]
+                    changed = True
         for n in bad:
             self.db.items.pop(n, None)
             for ss in self.sessions:
