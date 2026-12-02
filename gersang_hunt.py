@@ -2384,9 +2384,11 @@ class App:
         from icons import SlotTracker, find_slots, occupied
         idb = getattr(self, "icon_db", None)
         if not idb or not idb.templates:
-            if dbg and not getattr(self, "_icon_wait_logged", False):
-                self._icon_wait_logged = True
-                self.ocr_debug(i, "  [그림] 아이템 그림을 아직 받는 중 — 받는 동안은 그림 인식을 못 해요")
+            now = time.monotonic()
+            if dbg and now - getattr(self, "_icon_wait_logged", 0) > 30:
+                self._icon_wait_logged = now
+                pg = idb.progress if idb else (0, 0)
+                self.ocr_debug(i, f"  [그림] 아이템 그림 받는 중 ({pg[0]}/{pg[1]}) — 받은 그림부터 바로 인식해요")
             return
         rect = self.wins.abs_rect(i, self.img_rel(i))
         if not rect:
@@ -2416,7 +2418,16 @@ class App:
         key = tuple(notes)
         if dbg and key != getattr(self, "_img_last", {}).get(i):
             self.__dict__.setdefault("_img_last", {})[i] = key
-            self.ocr_debug(i, "  [그림] 칸: " + (" | ".join(notes) if notes else "(없음)"))
+            shot = ""
+            if notes:                                  # 칸이 보이면 그 순간 영역 그림도 남김 (확인용)
+                try:
+                    d = os.path.join(P_OCRLOG, "img")
+                    os.makedirs(d, exist_ok=True)
+                    shot = time.strftime("%Y%m%d_%H%M%S") + f"_c{i + 1}_slots.png"
+                    img.save(os.path.join(d, shot))
+                except Exception:
+                    shot = ""
+            self.ocr_debug(i, "  [그림] 칸: " + (" | ".join(notes) if notes else "(없음)") + (f" · 캡처 {shot}" if shot else ""))
         for name in tr.feed(names):
             if not xdedup.allow(i, "", name, 1, time.monotonic()):
                 self.loot_q.put(("party_dup", i, None))
@@ -2434,11 +2445,18 @@ class App:
         urls = load_json(os.path.join(getattr(sys, "_MEIPASS", BASE), "icon_urls.json"), {}) or {}
         idb = IconDB(os.path.join(DATA, "icons"), urls)
         names = list(self.db.items)
-        idb.load(names)
+        n0 = idb.load(names)
         self.icon_db = idb
-        idb.download(names)
-        n = idb.load(list(self.db.items))
-        self.root.after(0, lambda: self.notice(f"전리품 그림 인식 준비됨 · 아이템 그림 {n:,}개", ms=6000))
+        # 먼저 받을 것: 지금 전리품·최근 획득·육의전 아이템 → 그다음 나머지
+        first = [n for ss in self.sessions for n in ss.loot] + [r[2] for r in list(self.loot_log)]
+        first += [n for n, v in self.db.items.items() if v.get("kind") == "육의전"]
+        order = list(dict.fromkeys([n for n in first if n in self.db.items] + names))
+        log = lambda t: self.ocr_debug(self.cur, "  [그림] " + t)
+        log(f"아이템 그림 {n0:,}개 있음 · 없는 그림 받기 시작")
+        res = idb.download(order, log=log)
+        n = len(idb.templates)
+        self.root.after(0, lambda: self.notice(f"전리품 그림 인식 준비됨 · 아이템 그림 {n:,}개"
+                                               + (f" (못 찾은 그림 {res[2]}개)" if res and res[2] else ""), ms=8000))
 
     def ocr_debug(self, i, text):
         """인식 기록 한 줄 남기기 (기록 켜져 있을 때만)"""

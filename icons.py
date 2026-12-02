@@ -7,6 +7,7 @@ import json
 import os
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -103,15 +104,18 @@ class IconDB:
                         seen.add(u)
                         yield u
 
-    def download(self, names, pause=0.15, stop=None):
-        """없는 그림만 받기 (거타 그림 저장소, 0.15초 간격)"""
+    def download(self, names, pause=0.03, stop=None, log=None, workers=4):
+        """없는 그림만 받기 (거타 그림 저장소, 4개씩 동시에). 받는 대로 바로 비교 대상에 추가"""
         from PIL import Image
         import io
+        from concurrent.futures import ThreadPoolExecutor
         todo = [n for n in names if not os.path.exists(self._path(n)) and n not in self.missing]
-        for k, n in enumerate(todo):
+        done = [0, 0, 0]                          # 처리, 성공, 실패
+        first_err = []
+
+        def one(n):
             if stop and stop():
-                break
-            self.progress = (k + 1, len(todo))
+                return
             ok = False
             for u in self._urls(n):
                 try:
@@ -119,13 +123,43 @@ class IconDB:
                     with urllib.request.urlopen(req, timeout=10) as r:
                         data = r.read()
                     Image.open(io.BytesIO(data)).convert("RGB").resize((ICON, ICON)).save(self._path(n))
+                    self._add(n)
                     ok = True
                     break
-                except Exception:
+                except urllib.error.HTTPError as ex:
+                    if ex.code not in (403, 404) and not first_err:
+                        first_err.append(f"{n}: HTTP {ex.code}")
                     continue
+                except Exception as ex:
+                    if not first_err:
+                        first_err.append(f"{n}: {ex}")
+                    continue
+            with self.lock:
+                done[0] += 1
+                done[1 if ok else 2] += 1
+                self.progress = (done[0], len(todo))
             if not ok:
                 self.missing.add(n)
+            if log and done[0] % 200 == 0:
+                log(f"아이템 그림 받는 중 {done[0]}/{len(todo)} (성공 {done[1]}, 없음 {done[2]})")
             time.sleep(pause)
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            list(ex.map(one, todo))
+        if log:
+            log(f"아이템 그림 받기 끝: 새로 {done[1]}개, 못 찾음 {done[2]}개"
+                + (f" · 첫 오류 {first_err[0]}" if first_err else ""))
+        return done
+
+    def _add(self, n):
+        from PIL import Image
+        try:
+            im = Image.open(self._path(n)).convert("RGB").resize((28, 28))
+            mask = im.convert("L").point(lambda v: 255 if v > 22 else 0)
+            if mask.getbbox():
+                with self.lock:
+                    self.templates[n] = (im, mask)
+        except Exception:
+            pass
 
     def load(self, names):
         from PIL import Image
