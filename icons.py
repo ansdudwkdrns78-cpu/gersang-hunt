@@ -358,23 +358,30 @@ def _tpl(path):
 class SlotTracker:
     """획득 칸 줄 추적. 칸 줄은 새 아이템이 오른쪽에 붙고 오래된 것이 왼쪽부터 사라짐.
     지금 보이는 줄(왼→오, 모르는 칸은 None)과 지금까지 본 줄의 끝부분을 맞춰 보고, 뒤에 새로 붙은 것만 셈.
-    한 번만 보여도 바로 셈 (칸이 1~2초만 떠 있어서). 칸이 2번 연속 안 보이면 줄이 끝난 것으로 봄"""
+    한 번만 보여도 바로 셈 (칸이 1~2초만 떠 있어서). 칸이 2.5초 넘게 안 보이면 줄이 끝난 것으로 봄"""
+
+    GAP = 2.5            # 칸이 이 시간(초) 넘게 안 보이면 줄이 끝난 것으로 봄 (잠깐 가려진 건 같은 줄)
 
     def __init__(self):
         self.seen = []
         self.empty = 0
+        self.last = 0.0
+        self.add_from = 0
 
     @staticmethod
     def _eq(a, b):
         return a is None or b is None or a == b
 
-    def feed(self, names, base=False):
+    def feed(self, names, base=False, now=None):
+        import time as _t
+        now = _t.monotonic() if now is None else now
         if not names:
-            self.empty += 1
-            if self.empty >= 2:
+            if now - self.last >= self.GAP:
                 self.seen = []
             return []
-        self.empty = 0
+        if now - self.last >= self.GAP:
+            self.seen = []
+        self.last = now
         if base or not self.seen:
             if base:
                 self.seen = list(names)

@@ -1406,6 +1406,13 @@ class App:
 
     def detect_loop(self):
         dc = self.settings["detect"]
+        try:                                              # 프로그램을 또 실행하면 → 켜져 있는 이 창을 보여 줌
+            if os.path.exists(SHOW_REQ):
+                os.remove(SHOW_REQ)
+                self.show_from_tray()
+                self.notice("프로그램이 이미 켜져 있어요 (두 개를 동시에 켜면 전리품이 두 번 세져서 하나만 실행)", ms=6000)
+        except Exception:
+            pass
         try:
             for i, sess in enumerate(self.sessions):
                 self.check_idle(sess)                # 감지 설정 여부와 관계없이 항상 검사
@@ -3787,8 +3794,38 @@ def ensure_files():
         save_json(P_SETTINGS, {**DEFAULT_SETTINGS, **st})
 
 
+def single_instance():
+    """프로그램이 이미 켜져 있으면 False (두 개가 동시에 돌면 전리품을 두 번 셈).
+    업데이트 직후처럼 이전 프로그램이 막 꺼지는 중일 수 있어 몇 초 기다려 봄"""
+    if os.name != "nt":
+        return True
+    import ctypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateMutexW.restype = ctypes.c_void_p
+    k.CloseHandle.argtypes = [ctypes.c_void_p]
+    for _ in range(16):
+        h = k.CreateMutexW(None, False, "Local\\GersangHunt_single_instance")
+        if h and ctypes.get_last_error() != 183:          # 183 = 이미 있음
+            globals()["_SINGLE_MUTEX"] = h                # 프로그램이 끝날 때까지 쥐고 있음
+            return True
+        if h:
+            k.CloseHandle(h)
+        time.sleep(0.5)
+    return False
+
+
+SHOW_REQ = os.path.join(DATA, "_show_request")
+
+
 if __name__ == "__main__":
     set_dpi_aware()
+    if not single_instance():
+        try:                                              # 이미 켜진 프로그램에 '창 보여 줘' 요청만 남기고 끝냄
+            os.makedirs(DATA, exist_ok=True)
+            open(SHOW_REQ, "w").close()
+        except OSError:
+            pass
+        sys.exit(0)
     migrate_old_files()
     ensure_files()
     App().run()
