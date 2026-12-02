@@ -71,3 +71,5 @@ jobs:
           body_path: release_notes.md
           # 예전 버전(3.x) 프로그램은 'latest' 만 보므로, 다리 역할인 3.x 릴리스를 latest 로 유지
           make_latest: ${{ startsWith(env.VER, '3.') && 'true' || 'false' }}
+          # 'test' 가 들어간 버전은 시험판: 자동 업데이트·사이트에 안 나옴 (직접 받아서 시험)
+          prerelease: ${{ contains(env.VER, 'test') }}

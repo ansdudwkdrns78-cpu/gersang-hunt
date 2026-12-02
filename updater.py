@@ -14,7 +14,8 @@ UA = {"User-Agent": "GersangHunt-Updater", "Accept": "application/vnd.github+jso
 
 def parse_ver(v):
     """버전 비교용 키. 새 번호 체계(0.01, 0.02 … 두 자리)는 예전 체계(3.16.5 처럼 세 자리)보다 항상 새것"""
-    nums = [int(x) for x in re.findall(r"\d+", v or "")[:3]]
+    v = (v or "").split("-")[0]                      # '0.26-test1' 같은 시험판은 0.26 으로 봄
+    nums = [int(x) for x in re.findall(r"\d+", v)[:3]]
     epoch = 1 if len(nums) == 2 else 0
     return (epoch,) + tuple(nums + [0] * (3 - len(nums)))
 

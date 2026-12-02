@@ -346,6 +346,7 @@ class App:
         self.root.bind("<Configure>", self._remember_geom, add="+")   # 옮기거나 크기 바꿀 때마다 위치 기억
         threading.Thread(target=self.yuk_live_worker, daemon=True).start()   # 육의전 가격 실시간 반영
         threading.Thread(target=self.bag_price_worker, daemon=True).start()  # 가방 아이템 시세 말풍선
+        threading.Thread(target=self.icon_worker, daemon=True).start()       # 전리품 그림 인식용 아이템 그림
         self.root.after(500, self.fix_item_table)
         self.root.after(15000, self.maybe_sync_geota)         # 거타 도감에서 전체 드랍 아이템·상점가 받기 (7일마다)
         self.root.after(20000, self.cleanup_data)                             # 오래된 기록 파일 정리
@@ -2287,6 +2288,7 @@ class App:
         if eng.ok and not eng.pil:
             self.ocr_status += " (Pillow 없음: 확대·반전 안 됨)"
         trackers = {}
+        img_trackers = {}                      # 그림 방식: 클라별 칸 추적
         xdedup = CrossDedup()                  # 여러 클라가 같은 메시지를 보면 한 번만
         idle = set()
         last_lines = {}
@@ -2311,6 +2313,7 @@ class App:
                     key = (i, tuple(rel))
                     if lc.get("battle_only", True) and not self._loot_window_open(i, lc):
                         trackers.pop(key, None)           # 다음 전투가 시작되면 그때 화면을 기준으로 새로 셈
+                        img_trackers.pop(i, None)
                         if i not in idle:
                             idle.add(i)
                             self.loot_q.put(("idle", i, None))
@@ -2345,6 +2348,14 @@ class App:
                     if dbg and new:
                         shot = self.ocr_debug_shot(eng, i)
                         self.ocr_debug(i, f"새 줄 {len(new)}개" + (f" · 캡처 {shot}" if shot else ""))
+                    img_mode = lc.get("mode", "image") == "image"
+                    if img_mode:                         # 그림 방식: 글자는 비교 기록만 남기고 세지 않음
+                        if dbg:
+                            for ln in new:
+                                r, why = parser.explain(ln)
+                                self.ocr_debug(i, f"  [글자·비교용] {ln}  → {why}")
+                        new = []
+                        self._loot_image_step(i, lc, img_trackers, xdedup, dbg)
                     for ln in new:
                         r, why = parser.explain(ln)
                         if r and not xdedup.allow(i, char_of(ln), r[0], r[1], time.monotonic()):
@@ -2359,6 +2370,75 @@ class App:
             else:
                 trackers.clear()   # 다시 켤 때 화면에 남은 메시지를 중복으로 세지 않게
             time.sleep(interval)
+
+    # ------------------------------------------------------------ 전리품 그림 인식 (화면 위쪽 가운데 '획득 아이템 칸')
+    IMG_DEFAULT_REL = [300, 0, 424, 120]       # 1024x768 거상 창 기준 (칸이 가운데 정렬로 늘어남)
+    IMG_MAX_DIFF = 40                          # 아이템 그림과 차이가 이보다 작아야 인정
+    IMG_MIN_GAP = 2.5                          # 1등과 2등 차이가 이보다 커야 인정 (비슷한 그림 헷갈림 방지)
+
+    def img_rel(self, i):
+        c = self.settings.setdefault("loot_img", {}).setdefault("clients", {}).get(str(i)) or {}
+        return c.get("rel") or self.IMG_DEFAULT_REL
+
+    def _loot_image_step(self, i, lc, img_trackers, xdedup, dbg):
+        from icons import SlotTracker, find_slots, occupied
+        idb = getattr(self, "icon_db", None)
+        if not idb or not idb.templates:
+            if dbg and not getattr(self, "_icon_wait_logged", False):
+                self._icon_wait_logged = True
+                self.ocr_debug(i, "  [그림] 아이템 그림을 아직 받는 중 — 받는 동안은 그림 인식을 못 해요")
+            return
+        rect = self.wins.abs_rect(i, self.img_rel(i))
+        if not rect:
+            return
+        from PIL import Image
+        from detect import grab_window
+        buf = grab_window(self.wins.resolve(i), *rect)
+        if not buf:
+            return
+        img = Image.frombuffer("RGBA", (rect[2], rect[3]), buf, "raw", "BGRA", 0, 1).convert("RGB")
+        names, notes = [], []
+        for (x, y, sz) in find_slots(img):
+            crop = img.crop((x, y, x + sz, y + sz))
+            if not occupied(crop):
+                continue
+            name, diff, gap = idb.match_at(img, x, y, sz)
+            ok = name and diff <= self.IMG_MAX_DIFF and gap >= self.IMG_MIN_GAP
+            notes.append(f"{name}(차이 {diff:.1f}·여유 {gap:.1f}{'' if ok else '·불확실'})")
+            if ok:
+                names.append(name)
+        tr = img_trackers.get(i)
+        if tr is None:
+            tr = img_trackers[i] = SlotTracker()
+            tr.feed(names)                         # 전투 시작 순간 화면은 기준으로만
+            tr.feed(names)
+            return
+        key = tuple(notes)
+        if dbg and key != getattr(self, "_img_last", {}).get(i):
+            self.__dict__.setdefault("_img_last", {})[i] = key
+            self.ocr_debug(i, "  [그림] 칸: " + (" | ".join(notes) if notes else "(없음)"))
+        for name in tr.feed(names):
+            if not xdedup.allow(i, "", name, 1, time.monotonic()):
+                self.loot_q.put(("party_dup", i, None))
+                if dbg:
+                    self.ocr_debug(i, f"  [그림·중복] {name}  → 다른 클라에서 이미 셈")
+                continue
+            if dbg:
+                self.ocr_debug(i, f"  [그림·추가] {name}")
+            self.loot_q.put(("loot", i, (name, 1, True), f"[그림] {name}"))
+
+    def icon_worker(self):
+        """백그라운드: 시세표 아이템의 그림을 거타 그림 저장소에서 한 번만 받아 두고 불러옴"""
+        from icons import IconDB
+        time.sleep(3)
+        urls = load_json(os.path.join(getattr(sys, "_MEIPASS", BASE), "icon_urls.json"), {}) or {}
+        idb = IconDB(os.path.join(DATA, "icons"), urls)
+        names = list(self.db.items)
+        idb.load(names)
+        self.icon_db = idb
+        idb.download(names)
+        n = idb.load(list(self.db.items))
+        self.root.after(0, lambda: self.notice(f"전리품 그림 인식 준비됨 · 아이템 그림 {n:,}개", ms=6000))
 
     def ocr_debug(self, i, text):
         """인식 기록 한 줄 남기기 (기록 켜져 있을 때만)"""
@@ -2529,6 +2609,39 @@ class App:
         self._btn(w, "영역 지정", set_rect, pack=False).grid(row=3, column=2, sticky="e")
         self.lb_ocr_rect = tk.Label(w, text="", bg=BG, fg=DIM, font=F(8))
         self.lb_ocr_rect.grid(row=4, column=1, columnspan=2, sticky="w", padx=6)
+
+        # 인식 방식: 그림(화면 위쪽 가운데 획득 아이템 칸) / 글자(채팅 메시지)
+        mf = tk.Frame(w, bg=GOLD if False else BG, highlightthickness=1, highlightbackground="#5a4c2c", padx=8, pady=6)
+        mf.grid(row=30, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        tk.Label(mf, text="인식 방식", bg=BG, fg=GOLD, font=F(9, True)).grid(row=0, column=0, sticky="w")
+        v_mode = tk.StringVar(value=lc.get("mode", "image"))
+
+        def set_mode():
+            lc["mode"] = v_mode.get()
+            self.save_settings()
+        tk.Radiobutton(mf, text="그림 (획득 아이템 칸)  · 글자는 비교 기록만", value="image", variable=v_mode, command=set_mode,
+                       bg=BG, fg=TEXT, selectcolor=PANEL, activebackground=BG, font=F(9)).grid(row=1, column=0, sticky="w")
+        tk.Radiobutton(mf, text="글자 (채팅 획득 메시지)", value="text", variable=v_mode, command=set_mode,
+                       bg=BG, fg=TEXT, selectcolor=PANEL, activebackground=BG, font=F(9)).grid(row=2, column=0, sticky="w")
+        lb_img = tk.Label(mf, text="", bg=BG, fg=DIM, font=F(8))
+        lb_img.grid(row=3, column=0, sticky="w", pady=(4, 0))
+
+        def paint_img():
+            c = self.settings.setdefault("loot_img", {}).setdefault("clients", {}).get(str(self.cur)) or {}
+            idb = getattr(self, "icon_db", None)
+            prog = f" · 아이템 그림 {len(idb.templates):,}개 준비" if idb and idb.templates else " · 아이템 그림 받는 중…"
+            lb_img.config(text=("그림 영역: 직접 지정" if c.get("rel") else "그림 영역: 기본 (화면 위쪽 가운데)") + prog)
+
+        def set_img_rect():
+            def done(rect):
+                rel = self.region_from_drag(rect, w) if rect else None
+                if rel:
+                    self.settings.setdefault("loot_img", {}).setdefault("clients", {})[str(self.cur)] = {"rel": rel}
+                    self.save_settings()
+                paint_img()
+            self.select_region(done, "아이템을 얻을 때 그림 칸이 뜨는 부분(화면 위쪽 가운데)을 넉넉하게 드래그하세요  (Esc 취소)")
+        self._btn(mf, "그림 영역 지정", set_img_rect, pack=False).grid(row=3, column=1, sticky="e", padx=(8, 0))
+        paint_img()
 
         opt = tk.Frame(w, bg=BG)
         opt.grid(row=5, column=0, columnspan=3, sticky="w", pady=(6, 0))
