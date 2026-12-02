@@ -619,3 +619,14 @@ def focus_window(hwnd):
         if attached:
             u.AttachThreadInput(cur_t, fg_t, False)
     return ok
+
+
+def cursor_pos():
+    g = _init_w32()
+    if not g:
+        return None
+    ctypes, wt, u, k = g
+    pt = wt.POINT()
+    if not u.GetCursorPos(ctypes.byref(pt)):
+        return None
+    return pt.x, pt.y

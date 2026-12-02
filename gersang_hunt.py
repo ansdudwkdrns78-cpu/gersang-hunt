@@ -21,7 +21,7 @@ from collections import deque
 import updater
 from ocr import CrossDedup, LineTracker, LootParser, WinOcr, char_of
 from version import REPO, VERSION
-from detect import (focus_window, window_alive, foreground_window, window_exe, window_pid, GRID, POSITIONS, monitors, place_window, window_frame, window_title, Detector, WindowRegistry, capture_thumb, client_rect, grab, root_window_at, set_dpi_aware,
+from detect import (cursor_pos, focus_window, window_alive, foreground_window, window_exe, window_pid, GRID, POSITIONS, monitors, place_window, window_frame, window_title, Detector, WindowRegistry, capture_thumb, client_rect, grab, root_window_at, set_dpi_aware,
                     to_relative, virtual_screen, window_pid)
 from core import (DailyLedger, PriceDB, Session, append_log, fmt_hms, fmt_money, fmt_money_short,
                   load_json, save_json)
@@ -345,6 +345,7 @@ class App:
         self.root.after(300, self.keep_on_screen)           # 저장된 위치가 화면 밖이면 안으로
         self.root.bind("<Configure>", self._remember_geom, add="+")   # 옮기거나 크기 바꿀 때마다 위치 기억
         threading.Thread(target=self.yuk_live_worker, daemon=True).start()   # 육의전 가격 실시간 반영
+        threading.Thread(target=self.bag_price_worker, daemon=True).start()  # 가방 아이템 시세 말풍선
         self.root.after(500, self.fix_item_table)
         self.root.after(15000, self.maybe_sync_geota)         # 거타 도감에서 전체 드랍 아이템·상점가 받기 (7일마다)
         self.root.after(20000, self.cleanup_data)                             # 오래된 기록 파일 정리
@@ -423,6 +424,8 @@ class App:
         self.bt_place = self._tbtn(topbar, "", lambda: self.open_place_menu(self.bt_place))
         self._paint_place_btn()
         self._tbtn(topbar, "리포트", self.save_report)
+        self.bt_bag = self._tbtn(topbar, "", self.toggle_bag_price)
+        self._paint_bag_btn()
         self.bt_top = self._tbtn(topbar, "", self.set_topmost, side="right")
         self._paint_top_btn()
         self.bt_opacity = self._tbtn(topbar, "◐ 투명도", lambda: self.open_opacity_menu(self.bt_opacity), side="right")
@@ -1425,6 +1428,141 @@ class App:
         except Exception as ex:  # 감지 오류로 프로그램이 멈추지 않도록
             print("detect error:", ex)
         self.root.after(400, self.detect_loop)
+
+    # ------------------------------------------------------------ 가방 시세: 아이템에 마우스를 올리면 커서 옆에 육의전·상재 가격
+    def _paint_bag_btn(self):
+        on = bool(self.settings.get("bag_price", True))
+        self.bt_bag.config(text=("☑ 가방 시세" if on else "☐ 가방 시세"), fg=(TEXT if on else SUB))
+        self.bt_bag._fg = TEXT if on else SUB
+
+    def toggle_bag_price(self):
+        self.settings["bag_price"] = not self.settings.get("bag_price", True)
+        self.save_settings()
+        self._paint_bag_btn()
+        if not self.settings["bag_price"]:
+            self._bag_hide()
+
+    def bag_price_worker(self):
+        """마우스가 거상 창 안에서 0.3초 멈추면 커서 아래쪽(아이템 설명창)을 읽어 아이템 이름을 찾음.
+        설명창 구조: 아이템 그림 → 그 아래 흰 글씨 아이템 이름 → 능력치 … → 무게"""
+        import difflib
+        from ocr import WinOcr, norm
+        time.sleep(5)
+        eng = WinOcr()
+        if not eng.ok:
+            return
+        last_pos, still_since, done_at = None, 0.0, None
+        miss_key = None
+        while True:
+            time.sleep(0.1)
+            try:
+                if not self.settings.get("bag_price", True):
+                    continue
+                pos = cursor_pos()
+                if not pos:
+                    continue
+                now = time.monotonic()
+                if last_pos is None or abs(pos[0] - last_pos[0]) > 6 or abs(pos[1] - last_pos[1]) > 6:
+                    last_pos, still_since = pos, now
+                    if done_at and (abs(pos[0] - done_at[0]) > 14 or abs(pos[1] - done_at[1]) > 14):
+                        done_at = None
+                        self.root.after(0, self._bag_hide)
+                    continue
+                if done_at or now - still_since < 0.3:
+                    continue
+                fg = foreground_window()
+                exe = (window_exe(fg) or "").lower() if fg else ""
+                want = (self.wins.default_exe or "gersang.exe").lower()
+                if exe != want:
+                    continue
+                cl = client_rect(fg)
+                if not cl:
+                    continue
+                x0 = max(cl[0], pos[0] - 260)
+                x1 = min(cl[0] + cl[2], pos[0] + 260)
+                y0 = max(cl[1], pos[1] + 8)
+                y1 = min(cl[1] + cl[3], pos[1] + 230)
+                if x1 - x0 < 80 or y1 - y0 < 40:
+                    continue
+                lines = eng.read((x0, y0, x1 - x0, y1 - y0), scale=3, bright=200, hwnd=fg) or []
+                name = self._bag_match(lines, difflib, norm)
+                done_at = pos
+                if not name:
+                    continue
+                self.root.after(0, lambda n=name, p=pos: self._bag_show(n, p))
+                if self.db.kind(name) == "육의전" or name not in self.yuk_live:
+                    live = self.yuk_live.get(name)
+                    if not live or live[1] != time.strftime("%H:%M"):
+                        threading.Thread(target=self._bag_fetch, args=(name, pos), daemon=True).start()
+            except Exception as ex:
+                print("bag price:", ex)
+                time.sleep(1)
+
+    def _bag_match(self, lines, difflib, norm):
+        """읽은 줄 중 시세표 아이템 이름과 맞는 첫 줄 (능력치·무게 줄은 건너뜀)"""
+        if not hasattr(self, "_bag_names") or self._bag_names[0] != len(self.db.items):
+            mp = {norm(n): n for n in self.db.items}
+            self._bag_names = (len(self.db.items), mp, list(mp))
+        _, mp, keys = self._bag_names
+        for ln in lines:
+            k = norm(ln)
+            if len(k) < 2 or re.search(r"무게|레벨|요구|저항|:|\d{2,}", ln):
+                continue
+            if k in mp:
+                return mp[k]
+            close = difflib.get_close_matches(k, keys, n=1, cutoff=0.8)
+            if close:
+                return mp[close[0]]
+        return None
+
+    def _bag_fetch(self, name, pos):
+        try:
+            from market import yuk_price
+            price, _ = yuk_price(name)
+        except Exception:
+            price = None
+        self.yuk_live[name] = (price or 0, time.strftime("%H:%M"))
+        self.root.after(0, lambda: self._bag_show(name, pos, refresh=True))
+
+    def _bag_show(self, name, pos, refresh=False):
+        w = getattr(self, "_bag_win", None)
+        if refresh and not (w and w.winfo_exists() and getattr(w, "_name", None) == name):
+            return
+        if not (w and w.winfo_exists()):
+            w = self._bag_win = tk.Toplevel(self.root)
+            w.overrideredirect(True)
+            w.attributes("-topmost", True)
+            w.configure(bg="#5a4c2c")
+            inner = tk.Frame(w, bg="#1b1d23", padx=10, pady=5)
+            inner.pack(padx=1, pady=1)
+            w._t = tk.Label(inner, bg="#1b1d23", fg=TEXT, font=F(9, True))
+            w._t.pack(anchor="w")
+            w._p = tk.Label(inner, bg="#1b1d23", fg=YUK, font=F(11, True))
+            w._p.pack(anchor="w")
+            w._s = tk.Label(inner, bg="#1b1d23", fg=GOLD, font=F(8))
+            w._s.pack(anchor="w")
+        w._name = name
+        live = self.yuk_live.get(name)
+        sang = self.db.sang_price(name)
+        w._t.config(text=name)
+        if live and live[0]:
+            w._p.config(text=f"육의전 {fmt_money_short(live[0])}  ({live[1]})", fg=YUK)
+        elif live:
+            w._p.config(text="육의전 매물 없음", fg=SUB)
+        else:
+            w._p.config(text="육의전 조회 중…", fg=SUB)
+        w._s.config(text=f"상재 {fmt_money_short(sang)}" if sang else "상재가 없음")
+        w.update_idletasks()
+        x, y = pos[0] + 22, pos[1] - w.winfo_reqheight() - 8     # 커서 오른쪽 위 (설명창을 가리지 않게)
+        x, y = self._clamp_pos(x, y, w.winfo_reqwidth(), w.winfo_reqheight(), pos[0], pos[1])
+        w.geometry(f"+{x}+{y}")
+        w.deiconify()
+        w.lift()
+
+    def _bag_hide(self):
+        w = getattr(self, "_bag_win", None)
+        if w and w.winfo_exists():
+            w.withdraw()
 
     def maybe_sync_geota(self, force=False):
         last = float(self.settings.get("geota_sync", 0) or 0)
