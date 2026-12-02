@@ -44,7 +44,7 @@ class PriceDB:
     구분 = 육의전 / 상재x1.3 / 상재(고정가) / 직접입력 / 거래불가
     직접수정 = Y 이면 업데이트로 시세표가 바뀌어도 그 줄은 덮어쓰지 않음"""
 
-    HEADER = ["아이템", "단가", "구분", "직접수정"]
+    HEADER = ["아이템", "단가", "구분", "직접수정", "상재가"]   # 상재가 = 상재로 팔 때 단가 (육의전 ↔ 상재 바꿀 때 사용)
 
     def __init__(self, path):
         self.path = path
@@ -64,7 +64,14 @@ class PriceDB:
                     price = int(float(str(row.get("단가") or "0").replace(",", "")))
                 except ValueError:
                     price = 0
-                self.items[name] = {"price": price, "kind": (row.get("구분") or "").strip(),
+                kind = (row.get("구분") or "").strip()
+                try:
+                    sang = int(float(str(row.get("상재가") or "0").replace(",", "")))
+                except ValueError:
+                    sang = 0
+                if not sang and kind.startswith("상재"):
+                    sang = price
+                self.items[name] = {"price": price, "kind": kind, "sang": sang,
                                     "user": (row.get("직접수정") or "").strip().upper() == "Y"}
 
     def save(self):
@@ -72,7 +79,7 @@ class PriceDB:
             w = csv.writer(f)
             w.writerow(self.HEADER)
             for name, v in sorted(self.items.items()):
-                w.writerow([name, v["price"], v["kind"], "Y" if v.get("user") else ""])
+                w.writerow([name, v["price"], v["kind"], "Y" if v.get("user") else "", v.get("sang") or ""])
 
     def kind(self, name):
         """'육의전' 또는 '상재' (상재x1.3 / 상재(고정가) / 직접입력 은 상재로 묶음)"""
@@ -82,6 +89,10 @@ class PriceDB:
     def price(self, name):
         v = self.items.get(name)
         return v["price"] if v else 0
+
+    def sang_price(self, name):
+        v = self.items.get(name) or {}
+        return int(v.get("sang") or (v.get("price", 0) if str(v.get("kind", "")).startswith("상재") else 0))
 
     def set_price(self, name, price, kind=None, user=True):
         cur = self.items.get(name, {"price": 0, "kind": "직접입력"})
@@ -99,8 +110,14 @@ class PriceDB:
         for name, v in seed.items.items():
             cur = self.items.get(name)
             if cur is None:
-                self.items[name] = {"price": v["price"], "kind": v["kind"], "user": False}
+                self.items[name] = {"price": v["price"], "kind": v["kind"], "sang": v.get("sang", 0), "user": False}
                 added += 1
+                continue
+            if v.get("sang") and cur.get("sang") != v["sang"]:
+                cur["sang"] = v["sang"]                      # 상재가 정보는 직접 고친 줄도 갱신
+                updated += 1
+            if cur.get("user"):
+                continue
             elif not cur.get("user") and (cur["price"] != v["price"] or cur["kind"] != v["kind"]):
                 cur["price"], cur["kind"] = v["price"], v["kind"]
                 updated += 1

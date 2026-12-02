@@ -253,6 +253,7 @@ class App:
                 changed = True
         if changed:
             self.db.save()
+        self.yuk_live = {}                  # 육의전 실시간 최저가 {이름: (가격, "HH:MM")}
         self.ledger = DailyLedger(P_DAILY)
         self._alive_h = {}                  # 클라별로 마지막으로 본 거상 창 (꺼지면 그날 수익 기입)
         self.wins = WindowRegistry(self.settings.setdefault("windows", {}),
@@ -330,6 +331,7 @@ class App:
         self._build_menu()
         self.root.after(50, self.show_in_taskbar)
         self.root.after(300, self.keep_on_screen)           # 저장된 위치가 화면 밖이면 안으로
+        threading.Thread(target=self.yuk_live_worker, daemon=True).start()   # 육의전 가격 실시간 반영
 
         self.hk_q = queue.Queue()
         self.hk = HotkeyThread(self.settings["hotkeys"], self.hk_q)
@@ -1318,6 +1320,42 @@ class App:
         except Exception as ex:  # 감지 오류로 프로그램이 멈추지 않도록
             print("detect error:", ex)
         self.root.after(400, self.detect_loop)
+
+    def yuk_live_worker(self):
+        """육의전 아이템 가격을 거타 청룡 최저가로 계속 갱신.
+        지금 획득한 육의전 아이템은 3분마다, 시세표의 나머지 육의전 아이템은 1시간마다 (요청 간격 1.2초)"""
+        from market import yuk_price
+        last_full = 0.0
+        time.sleep(8)
+        while True:
+            try:
+                now = time.time()
+                looted = {n for ss in self.sessions for n in ss.loot if self.db.kind(n) == "육의전"}
+                names = list(looted)
+                if now - last_full > 3600:
+                    names += [n for n, v in list(self.db.items.items()) if v.get("kind") == "육의전" and n not in looted]
+                    last_full = now
+                changed = False
+                for n in names:
+                    price, _ = yuk_price(n)
+                    if price:
+                        self.yuk_live[n] = (price, time.strftime("%H:%M"))
+                        v = self.db.items.get(n)
+                        if v and v.get("kind") == "육의전" and v.get("price") != price:
+                            v["price"] = price
+                            changed = True
+                    time.sleep(1.2)
+                if changed:
+                    self.db.save()
+                    self.root.after(0, self._prices_changed)
+            except Exception as ex:
+                print("yuk live error:", ex)
+            time.sleep(180)
+
+    def _prices_changed(self):
+        self._chip_sig = None
+        if self.loot_win and self.loot_win.winfo_exists():
+            self.refresh_loot_list()
 
     def check_game_exit(self):
         """거상 창이 닫히면(접속 종료) 그 클라의 수익을 오늘 달력에 기입"""
@@ -2575,6 +2613,10 @@ class App:
         lb_yuk = tk.Label(w, text="", bg=BG, fg=DIM, font=F(8))
         lb_yuk.grid(row=5, column=0, columnspan=3, sticky="w")
         orig = {"kind": v_k.get(), "price": it["price"]}
+        live = self.yuk_live.get(name)
+        if orig["kind"] == "육의전":
+            lb_yuk.config(text=(f"거타 청룡 육의전 실시간 최저가 · {live[1]} 갱신" if live else
+                                "거타 청룡 육의전 가격 — 몇 분마다 자동으로 갱신돼요"), fg=YUK)
 
         def kind_changed():
             if v_k.get() == "육의전":                   # 육의전으로 바꾸면 거타 청룡 최저가를 받아와서 단가에 넣음
@@ -2591,16 +2633,23 @@ class App:
                             return
                         if price:
                             v_p.set(f"{price:,}")
-                            lb_yuk.config(text=f"거타 청룡 육의전 최저가 {price:,}원 ({time.strftime('%H:%M')} 기준)", fg=YUK)
+                            self.yuk_live[name] = (price, time.strftime("%H:%M"))
+                            lb_yuk.config(text=f"거타 청룡 육의전 최저가 {price:,}원 ({time.strftime('%H:%M')} 기준) · 이후 자동 갱신", fg=YUK)
                         else:
-                            lb_yuk.config(text="거타에 매물이 없거나 조회 실패 — 단가를 직접 입력해 주세요", fg=RED)
+                            lb_yuk.config(text="육의전에 등록된 매물이 없어요 (거타 청룡) — 단가를 직접 입력해 주세요", fg=RED)
                     self.root.after(0, done)
                 threading.Thread(target=work, daemon=True).start()
-            else:
+            else:                                          # 상재로 바꾸면 상재가(거니버스 상재 ×1.3)로 바로
                 w._yuk_tok = None
-                if orig["kind"] == "상재":                  # 원래 상재였으면 원래 단가로 되돌림
+                sp = self.db.sang_price(name)
+                if sp:
+                    v_p.set(f"{sp:,}")
+                    lb_yuk.config(text=f"상재가 {sp:,}원 (거니버스 상재 ×1.3)", fg=GOLD)
+                elif orig["kind"] == "상재":
                     v_p.set(f"{orig['price']:,}")
-                lb_yuk.config(text="")
+                    lb_yuk.config(text="")
+                else:
+                    lb_yuk.config(text="상재가 정보가 없어요 — 단가를 직접 입력해 주세요", fg=RED)
         for k, col in (("상재", GOLD), ("육의전", YUK)):
             tk.Radiobutton(kb, text=k, value=k, variable=v_k, bg=BG, fg=col, selectcolor=PANEL, command=kind_changed,
                            activebackground=BG, activeforeground=col, font=F(9, True)).pack(side="left", padx=(0, 6))
@@ -2630,7 +2679,12 @@ class App:
             if q is None or p is None:
                 return
             old = self.db.items.get(name, {})
-            kind = "육의전" if v_k.get() == "육의전" else (old.get("kind") if old.get("kind") not in ("", "육의전", None) else "직접입력")
+            if v_k.get() == "육의전":
+                kind = "육의전"
+            elif old.get("kind") not in ("", "육의전", None):
+                kind = old.get("kind")
+            else:
+                kind = "상재x1.3" if self.db.sang_price(name) else "직접입력"
             if p != old.get("price") or kind != old.get("kind"):
                 self.db.set_price(name, p, kind)      # 직접 고친 단가 → 업데이트로 덮어쓰지 않음
             if not party:
