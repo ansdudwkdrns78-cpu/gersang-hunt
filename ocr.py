@@ -4,7 +4,7 @@ import asyncio
 import difflib
 import re
 
-from detect import grab
+from detect import grab, grab_window
 
 _SPACE = re.compile(r"\s+")
 
@@ -71,11 +71,11 @@ class WinOcr:
         res = await self.engine.recognize_async(sb)
         return [ln.text for ln in res.lines]
 
-    def read(self, rect, scale=3, invert=False, color=None, tol=60, bright=185):
+    def read(self, rect, scale=3, invert=False, color=None, tol=60, bright=185, hwnd=None):
         if not self.ok:
             return None
         x, y, w, h = rect
-        buf = grab(x, y, w, h)
+        buf = grab_window(hwnd, x, y, w, h)               # 다른 창에 가려져도 그 거상 창 내용만
         if not buf:
             return None
         self.last_buf = (buf, w, h)                # 디버그 기록용 (캡처 원본)
@@ -169,6 +169,7 @@ QTY_RE = re.compile(r"(\d{1,5})개|[xX×](\d{1,5})")
 # 거상 메시지: "[캐릭터]님이 [아이템이름] 1개를 획득하였습니다."  (공백 제거 후)
 BRACKET_ITEM = re.compile(r"\[([^\[\]]{2,40})\](\d{1,5})개")
 BRACKET_ITEM_BROKEN = re.compile(r"([^\[\]]{2,40})\](\d{1,5})개")     # 앞쪽 [ 를 못 읽은 경우
+BRACKET_ITEM_OPEN = re.compile(r"[\]」][^\[\]]{0,4}\[([^\[\]」]{2,40}?)(\d{1,5})개")  # 뒤쪽 ] 를 못 읽은 경우
 HANGUL = re.compile(r"[가-힣]")
 NAME_RE = re.compile(r"\[?([^\[\]]{2,30}?)\]?(?:을|를|이|가)?(?:\((?:을|를|이|가)\))?(?:획득|얻)")
 
@@ -214,7 +215,9 @@ class LootParser:
     def _names(self):
         key = len(self.db.items)
         if key != self._cache_key:
-            self._map = {norm(n): n for n in self.db.items}
+            # 인식 중에 자동으로 들어간 '단가 없는 이름'(오인식 찌꺼기일 수 있음)은 맞출 대상에서 뺌
+            self._map = {norm(n): n for n, v in self.db.items.items()
+                         if not (v.get("kind") == "직접입력" and not v.get("price") and not v.get("user"))}
             self._sorted = sorted(self._map, key=len, reverse=True)
             self._cache_key = key
         return self._map, self._sorted
@@ -230,6 +233,9 @@ class LootParser:
         has_kw = (not self.keywords) or any(k in line for k in self.keywords)
         if bm or (has_kw and BRACKET_ITEM_BROKEN.search(line)):
             return self._bracket(line, bm or BRACKET_ITEM_BROKEN.search(line), broken=not bm)
+        om = BRACKET_ITEM_OPEN.search(line) if has_kw else None
+        if om:
+            return self._bracket(line, om, broken=True)
         if not has_kw:
             return None, "획득 문구 없음"
         m = QTY_RE.search(line)
@@ -247,6 +253,36 @@ class LootParser:
             return (mp[close[0]], qty, True), f"비슷한 이름 '{chunk}' → {mp[close[0]]} (유사도 {r:.2f})"
         best = difflib.get_close_matches(chunk, names, n=1, cutoff=0.0)
         hint = f", 가장 비슷한 이름 {mp[best[0]]} ({sim(chunk, best[0]):.2f})" if best else ""
-        if mm and len(chunk) >= 2:            # 3) 시세표에 없는 새 아이템
+        if mm and len(chunk) >= 3 and not re.search(r"개|획득|[^\w()]", chunk):   # 3) 새 아이템 (깨진 글자는 제외)
             return (chunk, qty, False), f"시세표에 없는 이름 '{chunk}'{hint}"
         return None, f"이름을 못 찾음 '{chunk}'{hint}"
+
+
+CHAR_RE = re.compile(r"^\W*([^\[\]」」\s]{1,14})[\]」]")
+
+
+def char_of(line):
+    """'[문디_]님이 …' 에서 캐릭터 이름 (없으면 '')"""
+    m = CHAR_RE.search(line or "")
+    return m.group(1) if m else ""
+
+
+class CrossDedup:
+    """여러 클라가 같은 획득 메시지를 보는 경우(파티원 메시지, 겹친 창) 한 번만 세기.
+    같은 클라 안에서 같은 메시지가 여러 줄이면 그만큼 셈 (클라별 개수 중 가장 큰 값만큼)"""
+
+    def __init__(self, window=8.0):
+        self.window = window
+        self.events = []        # (시각, 클라, 캐릭터, 아이템, 수량, 셌는지)
+
+    def allow(self, client, char, item, qty, now):
+        self.events = [e for e in self.events if now - e[0] <= self.window]
+
+        def same_char(a, b):
+            return not a or not b or sim(a, b) >= 0.5
+        same = [e for e in self.events if e[3] == item and e[4] == qty and same_char(e[2], char)]
+        mine = sum(1 for e in same if e[1] == client) + 1
+        counted = sum(1 for e in same if e[5])
+        ok = mine > counted
+        self.events.append((now, client, char, item, qty, ok))
+        return ok

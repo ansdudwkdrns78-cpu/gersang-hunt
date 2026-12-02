@@ -7,6 +7,7 @@
 단축키: F10·F11·F12 = 1·2·3번째 거상 클라이언트로 전환
 """
 import os
+import re
 import queue
 import sys
 import threading
@@ -18,7 +19,7 @@ import webbrowser
 from collections import deque
 
 import updater
-from ocr import LineTracker, LootParser, WinOcr
+from ocr import CrossDedup, LineTracker, LootParser, WinOcr, char_of
 from version import REPO, VERSION
 from detect import (focus_window, window_alive, foreground_window, window_exe, window_pid, GRID, POSITIONS, monitors, place_window, window_frame, window_title, Detector, WindowRegistry, capture_thumb, client_rect, grab, root_window_at, set_dpi_aware,
                     to_relative, virtual_screen, window_pid)
@@ -238,6 +239,13 @@ class App:
         self.db = PriceDB(P_PRICES)
         self.recent = []
         self.defaults = self._load_defaults()
+        junk = [n for n, v in self.db.items.items()    # 오인식으로 자동 등록된 찌꺼기 이름 정리 ('개를', '별-개' 등)
+                if v.get("kind") == "직접입력" and not v.get("price") and not v.get("user")
+                and (len(n) < 3 or re.search(r"개를|획득|[^\w() ]", n))]
+        for n in junk:
+            self.db.items.pop(n, None)
+        if junk:
+            self.db.save()
         changed = False                     # 예전에 0원(거래불가)으로 자동 등록된 '오래된 유물지도'류 → 200만
         for n, v in self.db.items.items():
             if "유물지도" in n.replace(" ", "") and not v.get("price") and not v.get("user"):
@@ -1293,7 +1301,7 @@ class App:
                 if not (dc["enabled"] and det.ready()):
                     continue
                 rect = self.wins.abs_rect(i, det.cfg["rel"])   # 거상 창 위치를 따라감
-                thumb = capture_thumb(rect) if rect else None     # 창이 없거나 최소화면 '판정 불가'
+                thumb = capture_thumb(rect, self.wins.resolve(i)) if rect else None   # 창이 없거나 최소화면 '판정 불가'
                 tr = det.update(thumb, dc["max_diff"], dc["single_th"], dc["confirm"])
                 if tr:
                     prev, new = tr
@@ -1706,6 +1714,7 @@ class App:
         if eng.ok and not eng.pil:
             self.ocr_status += " (Pillow 없음: 확대·반전 안 됨)"
         trackers = {}
+        xdedup = CrossDedup()                  # 여러 클라가 같은 메시지를 보면 한 번만
         idle = set()
         last_lines = {}
         parser = LootParser(self.db)
@@ -1739,7 +1748,7 @@ class App:
                     try:
                         lines = eng.read(rect, int(lc.get("scale", 3)), bool(cfg.get("invert")),
                                          cfg.get("text_color"), int(cfg.get("tol", 60)),
-                                         int(lc.get("bright", 185) or 0))
+                                         int(lc.get("bright", 185) or 0), hwnd=self.wins.resolve(i))
                     except Exception as ex:
                         self.loot_q.put(("error", i, str(ex)))
                         continue
@@ -1759,6 +1768,10 @@ class App:
                         self.ocr_debug(i, f"새 줄 {len(new)}개" + (f" · 캡처 {shot}" if shot else ""))
                     for ln in new:
                         r, why = parser.explain(ln)
+                        if r and not xdedup.allow(i, char_of(ln), r[0], r[1], time.monotonic()):
+                            if dbg:
+                                self.ocr_debug(i, f"  [중복] {ln}  → 다른 클라에서 이미 센 같은 메시지 (파티원 메시지·겹친 창)")
+                            continue
                         if dbg:
                             self.ocr_debug(i, f"  [{'추가' if r else '무시'}] {ln}  → {why}")
                         if r:

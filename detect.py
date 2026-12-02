@@ -69,6 +69,84 @@ def grab(x, y, w, h):
         u.ReleaseDC(None, hdc)
 
 
+def region_visible(hwnd, x, y, w, h):
+    """영역이 그 거상 창에 의해 실제로 보이는지 (다른 창·이 프로그램 창에 가려졌으면 False)"""
+    g = _init_w32()
+    if not g or not hwnd:
+        return True
+    ctypes, wt, u, k = g
+    u.WindowFromPoint.argtypes = [wt.POINT]
+    u.WindowFromPoint.restype = wt.HWND
+    u.GetAncestor.argtypes = [wt.HWND, wt.UINT]
+    u.GetAncestor.restype = wt.HWND
+    for fx in (0.03, 0.5, 0.97):
+        for fy in (0.1, 0.5, 0.9):
+            hw = u.WindowFromPoint(wt.POINT(int(x + w * fx), int(y + h * fy)))
+            if not hw or _hv(u.GetAncestor(hw, 2)) != _hv(hwnd):      # GA_ROOT
+                return False
+    return True
+
+
+def grab_window(hwnd, x, y, w, h):
+    """거상 창 hwnd 의 화면 영역 (x,y,w,h). 영역이 그대로 보이면 화면에서, 다른 창에 가려졌으면
+    창 자체를 그려 받아서(PrintWindow) 가져옴 → 가려져도 다른 창 글자를 읽지 않음. 못 받으면 None"""
+    if not hwnd:
+        return grab(x, y, w, h)
+    try:
+        if region_visible(hwnd, x, y, w, h):
+            return grab(x, y, w, h)
+    except Exception:
+        return grab(x, y, w, h)
+    return _print_window(hwnd, x, y, w, h)
+
+
+def _print_window(hwnd, x, y, w, h):
+    gd, g32 = _init_gdi(), _init_w32()
+    if not gd or not g32 or w <= 0 or h <= 0:
+        return None
+    ctypes, u, g, BIH = gd
+    wt = g32[1]
+    cl = client_rect(hwnd)
+    if not cl:
+        return None
+    cw, ch = cl[2], cl[3]
+    u.PrintWindow.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wt.UINT]
+    hdc = u.GetDC(None)
+    mdc = g.CreateCompatibleDC(hdc)
+    bmp = g.CreateCompatibleBitmap(hdc, cw, ch)
+    old = g.SelectObject(mdc, bmp)
+    try:
+        if not u.PrintWindow(hwnd, mdc, 3):                  # PW_CLIENTONLY | PW_RENDERFULLCONTENT
+            return None
+        ox, oy = x - cl[0], y - cl[1]
+        if ox < 0 or oy < 0 or ox + w > cw or oy + h > ch:
+            return None
+        mdc2 = g.CreateCompatibleDC(hdc)
+        bmp2 = g.CreateCompatibleBitmap(hdc, w, h)
+        old2 = g.SelectObject(mdc2, bmp2)
+        try:
+            g.BitBlt(mdc2, 0, 0, w, h, mdc, ox, oy, 0x00CC0020)
+            bi = BIH()
+            bi.biSize = ctypes.sizeof(BIH)
+            bi.biWidth, bi.biHeight, bi.biPlanes, bi.biBitCount = w, -h, 1, 32
+            buf = ctypes.create_string_buffer(w * h * 4)
+            if not g.GetDIBits(mdc2, bmp2, 0, h, buf, ctypes.byref(bi), 0):
+                return None
+            raw = buf.raw
+        finally:
+            g.SelectObject(mdc2, old2)
+            g.DeleteObject(bmp2)
+            g.DeleteDC(mdc2)
+        if max(raw[::4][::37] or b"\0") < 8 and max(raw[1::4][::37] or b"\0") < 8:
+            return None                                       # 새까만 그림 = 이 창은 그려 받기가 안 됨
+        return raw
+    finally:
+        g.SelectObject(mdc, old)
+        g.DeleteObject(bmp)
+        g.DeleteDC(mdc)
+        u.ReleaseDC(None, hdc)
+
+
 def virtual_screen():
     """여러 모니터 전체 영역 (x, y, w, h)"""
     if os.name != "nt":
@@ -122,9 +200,9 @@ def diff(a, b):
     return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
 
 
-def capture_thumb(rect):
+def capture_thumb(rect, hwnd=None):
     x, y, w, h = rect
-    buf = grab(x, y, w, h)
+    buf = grab_window(hwnd, x, y, w, h)
     return thumbnail(buf, w, h) if buf else None
 
 
