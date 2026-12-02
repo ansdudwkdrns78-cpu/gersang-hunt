@@ -2710,8 +2710,8 @@ class App:
         orig = {"kind": v_k.get(), "price": it["price"]}
         live = self.yuk_live.get(name)
         if orig["kind"] == "육의전":
-            lb_yuk.config(text=(f"거타 청룡 육의전 실시간 최저가 · {live[1]} 갱신" if live else
-                                "거타 청룡 육의전 가격 — 몇 분마다 자동으로 갱신돼요"), fg=YUK)
+            lb_yuk.config(text=(f"거타 청룡 육의전 최저가 · 2분마다 자동 갱신 (마지막 {live[1]})" if live else
+                                "거타 청룡 육의전 최저가 · 2분마다 자동 갱신 (곧 첫 조회)"), fg=YUK)
 
         def kind_changed():
             if v_k.get() == "육의전":                   # 육의전으로 바꾸면 거타 청룡 최저가를 받아와서 단가에 넣음
@@ -2729,7 +2729,7 @@ class App:
                         if price:
                             v_p.set(f"{price:,}")
                             self.yuk_live[name] = (price, time.strftime("%H:%M"))
-                            lb_yuk.config(text=f"거타 청룡 육의전 최저가 {price:,}원 ({time.strftime('%H:%M')} 기준) · 이후 자동 갱신", fg=YUK)
+                            lb_yuk.config(text=f"거타 청룡 육의전 최저가 {price:,}원 ({time.strftime('%H:%M')}) · 이후 2분마다 자동 갱신", fg=YUK)
                         else:
                             lb_yuk.config(text="육의전에 등록된 매물이 없어요 (거타 청룡) — 단가를 직접 입력해 주세요", fg=RED)
                     self.root.after(0, done)
