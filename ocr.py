@@ -227,6 +227,14 @@ class LootParser:
         return self.explain(line)[0]
 
     def explain(self, line):
+        """거상은 한 줄에 아이템을 1개씩만 얻음 → 수량은 항상 1 (글자 인식이 '11개'처럼 잘못 읽어도)"""
+        r, why = self._explain(line)
+        if r and r[1] != 1:
+            why += f"  (수량 '{r[1]}'로 읽혔지만 1개로 셈)"
+            r = (r[0], 1) + tuple(r[2:])
+        return r, why
+
+    def _explain(self, line):
         """(결과, 이유) — 디버그 기록에 '왜 넣었는지/안 넣었는지'를 남기기 위함
         결과 = (아이템명, 수량, 시세표에 있음 여부[, 새 아이템 구분])"""
         bm = BRACKET_ITEM.search(line)
