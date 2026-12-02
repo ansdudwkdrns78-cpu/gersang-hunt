@@ -113,7 +113,7 @@ DEFAULT_SETTINGS = {
         "scale": 3,            # 글자를 3배로 키워서 인식 (작은 게임 글씨는 키울수록 정확)
         "debug": False,        # 인식 기록 남기기 (ocr_log 폴더에 글자·판정·캡처 그림 저장)
         "battle_only": True,   # 전투 중에만 인식
-        "grace_sec": 10,       # 전투가 끝난 뒤에도 이만큼(초)은 계속 인식 (전투 끝날 때 뜨는 획득 메시지용)
+        "grace_sec": 20,       # 전투가 끝난 뒤에도 이만큼(초)은 계속 인식 (전투 끝날 때 뜨는 획득 메시지용)
         "keywords": ["획득", "얻었", "얻음"],   # 이 말이 들어간 줄만 전리품으로 봄
         "clients": {},         # "0": {"rel":[x,y,w,h] 거상 창 안 좌표, "invert": false}
     },
@@ -286,6 +286,11 @@ class App:
         if th:                                   # 저장된 바탕색으로 시작
             global BG, PANEL, CHIP
             BG, PANEL, CHIP = th.get("bg", BG), th.get("panel", PANEL), th.get("chip", CHIP)
+        lo = self.settings.setdefault("loot_ocr", {})
+        if not lo.get("grace_migrated"):                   # 전투 끝난 뒤 인식 유지 10초 → 20초 (늦게 뜨는 획득 메시지)
+            if float(lo.get("grace_sec", 10) or 10) <= 10:
+                lo["grace_sec"] = 20
+            lo["grace_migrated"] = True
         if not self.settings.get("opacity_migrated"):        # 예전 기본값 95% → 100%
             if abs(float(self.settings.get("opacity", 1.0)) - 0.95) < 0.001:
                 self.settings["opacity"] = 1.0
@@ -1788,6 +1793,10 @@ class App:
         idle = set()
         last_lines = {}
         parser = LootParser(self.db)
+
+        def known_item(ln):                   # 시세표에 있는 아이템으로 확실히 맞춰진 줄만 아이템으로 비교
+            r = parser.parse(ln)
+            return r if r and r[0] in self.db.items and (r[2] or (len(r) > 3 and r[3] == "거래불가")) else None
         while True:
             lc = self.settings["loot_ocr"]
             try:
@@ -1826,7 +1835,7 @@ class App:
                         continue
                     tr = trackers.get(key)
                     if tr is None:
-                        tr = trackers[key] = LineTracker()
+                        tr = trackers[key] = LineTracker(key=known_item)
                     new = tr.feed(lines)
                     self.loot_q.put(("lines", i, lines))
                     dbg = lc.get("debug")

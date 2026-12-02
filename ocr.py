@@ -116,17 +116,28 @@ class LineTracker:
     이전 화면과 겹치는 줄을 맞춰서 '같은 줄'을 추적하고, 한 줄이 연속 confirm 번 보였을 때 한 번만 센다.
     (OCR이 한 번 잘못 읽은 줄이나 깜빡 보인 효과 글씨를 세지 않기 위함)"""
 
-    def __init__(self, threshold=0.75, confirm=2):
+    def __init__(self, threshold=0.75, confirm=2, key=None):
         self.th = threshold
         self.confirm = confirm
+        self.key = key            # 줄 → 아이템 이름 (획득 줄이 아니면 None). 같은 줄인지 아이템으로 판단
         self.reset()
 
     def reset(self):
         self.prev = None
+        self.pkeys = []
         self.counted = []
         self.seen = []
 
-    def _carry(self, cur):
+    def _same(self, pi, ci, cur, ckeys):
+        """prev[pi] 와 cur[ci] 가 같은 줄인지.
+        둘 다 획득 줄이면 '아이템이 같은지'로만 판단 — 글자 비교만 하면 앞뒤 문구가 같아서
+        [사신의 조각(水)] 과 [사신의 조각(土)] 을 같은 줄로 보고 하나를 놓쳤음"""
+        kp, kc = self.pkeys[pi], ckeys[ci]
+        if kp and kc:
+            return kp == kc
+        return sim(self.prev[pi], cur[ci]) >= self.th
+
+    def _carry(self, cur, ckeys):
         """cur 각 줄이 prev 의 몇 번째 줄과 같은 줄인지 (없으면 None)"""
         prev = self.prev
         n = len(prev)
@@ -134,12 +145,12 @@ class LineTracker:
             k = n - m
             if k > len(cur):
                 continue
-            if all(sim(prev[m + i], cur[i]) >= self.th for i in range(k)):
+            if all(self._same(m + i, i, cur, ckeys) for i in range(k)):
                 return [m + i if i < k else None for i in range(len(cur))]
-        # 겹침을 못 찾음 → 줄마다 비슷한 줄을 하나씩 짝지음
+        # 겹침을 못 찾음 → 줄마다 같은 줄을 하나씩 짝지음
         used, out = set(), []
-        for c in cur:
-            j = next((j for j, p in enumerate(prev) if j not in used and sim(c, p) >= self.th), None)
+        for ci, c in enumerate(cur):
+            j = next((j for j in range(n) if j not in used and self._same(j, ci, cur, ckeys)), None)
             if j is not None:
                 used.add(j)
             out.append(j)
@@ -147,10 +158,12 @@ class LineTracker:
 
     def feed(self, lines):
         cur = [norm(x) for x in lines if norm(x)]
+        ckeys = [self._key(x) for x in cur]
         if self.prev is None:                  # 첫 화면은 이미 있던 메시지로 간주 (세지 않음)
-            self.prev, self.counted, self.seen = cur, [True] * len(cur), [self.confirm] * len(cur)
+            self.prev, self.pkeys = cur, ckeys
+            self.counted, self.seen = [True] * len(cur), [self.confirm] * len(cur)
             return []
-        links = self._carry(cur) if self.prev else [None] * len(cur)
+        links = self._carry(cur, ckeys) if self.prev else [None] * len(cur)
         counted, seen, out = [], [], []
         for line, j in zip(cur, links):
             c = self.counted[j] if j is not None else False
@@ -160,8 +173,17 @@ class LineTracker:
                 c = True
             counted.append(c)
             seen.append(n)
-        self.prev, self.counted, self.seen = cur, counted, seen
+        self.prev, self.pkeys, self.counted, self.seen = cur, ckeys, counted, seen
         return out
+
+    def _key(self, line):
+        if not self.key:
+            return None
+        try:
+            r = self.key(line)
+        except Exception:
+            return None
+        return r[0] if r else None
 
 
 # ---------------------------------------------------------------- 아이템 찾기
@@ -171,6 +193,7 @@ BRACKET_ITEM = re.compile(r"\[([^\[\]]{2,40})\](\d{1,5})개")
 BRACKET_ITEM_BROKEN = re.compile(r"([^\[\]]{2,40})\](\d{1,5})개")     # 앞쪽 [ 를 못 읽은 경우
 BRACKET_ITEM_OPEN = re.compile(r"[\]」][^\[\]]{0,4}\[([^\[\]」]{2,40}?)(\d{1,5})개")  # 뒤쪽 ] 를 못 읽은 경우
 HANGUL = re.compile(r"[가-힣]")
+CLEAN_NAME = re.compile(r"[가-힣0-9()水火雷風土强國<>·\- ]{2,24}")   # 새 아이템으로 받아줄 만한 깨끗한 이름
 NAME_RE = re.compile(r"\[?([^\[\]]{2,30}?)\]?(?:을|를|이|가)?(?:\((?:을|를|이|가)\))?(?:획득|얻)")
 
 
@@ -206,9 +229,11 @@ class LootParser:
             return None, f"이름이 깨져서 판단 보류 '{raw}'"
         hangul_ratio = len(HANGUL.findall(raw)) / max(1, len(raw))
         if no_trade:
+            if not CLEAN_NAME.fullmatch(base or ""):
+                return None, f"[{raw}] 이름이 깨져서 무시 (글자 인식 오류로 보임)"
             name = base + "(거래불가)"
             return (name, qty, False, "거래불가"), f"[{raw}] 거래불가 아이템 → 0원으로 기록"
-        if hangul_ratio >= 0.6 and len(raw) >= 2:
+        if hangul_ratio >= 0.6 and CLEAN_NAME.fullmatch(raw):
             return (raw, qty, False), f"[{raw}] 시세표에 없는 새 아이템 (단가 입력 필요)"
         return None, f"[{raw}] 이름이 이상해서 무시 (글자 인식 오류로 보임)"
 
