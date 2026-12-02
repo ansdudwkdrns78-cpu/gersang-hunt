@@ -16,54 +16,60 @@ SLOT = 84            # 칸 테두리 크기 (1024x768 기준)
 S3 = "https://geota.s3.ap-northeast-2.amazonaws.com/item/"
 
 
-def _frame_color(p):
-    r, g, b = p[0], p[1], p[2]
-    return 45 <= r <= 175 and r >= b + 12 and g >= b and r - g <= 45
+_FRAME = None
 
 
-def find_slots(img):
-    """그림(PIL RGB, 영역 캡처)에서 획득 아이템 칸을 찾아 [(x, y, 크기)] (아이템 그림 영역, 영역 기준 좌표)"""
-    w, h = img.size
-    px = img.load()
-    best = None                                    # (점수, y, 칸들): 칸 크기쯤인 테두리 줄이 가장 많은 가로줄
-    for y in range(0, max(1, h - 20)):
-        runs, start = [], None
-        for x in range(w):
-            if _frame_color(px[x, y]):
-                if start is None:
-                    start = x
-            elif start is not None:
-                runs.append((start, x - 1))
-                start = None
-        if start is not None:
-            runs.append((start, w - 1))
-        merged = []                                # 작은 틈은 이어 붙임
-        for a, b in runs:
-            if merged and a - merged[-1][1] <= 3:
-                merged[-1] = (merged[-1][0], b)
-            else:
-                merged.append((a, b))
-        slots = [(a, b) for a, b in merged if 72 <= b - a + 1 <= 130]
-        if slots:
-            score = (len(slots), sum(b - a for a, b in slots))
-            if not best or score > best[0]:
-                best = (score, y, slots)
-    if not best:
+def _frame_tpl():
+    """칸 테두리 그림(1024x768 기준 86x86, slot_frame.png)과 테두리 부분 마스크 (반 크기로 비교)"""
+    global _FRAME
+    if _FRAME is None:
+        import sys
+        from PIL import Image, ImageDraw
+        base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+        f = Image.open(os.path.join(base, "slot_frame.png")).convert("RGB")
+        s = f.width
+        m = Image.new("L", (s, s), 0)
+        d = ImageDraw.Draw(m)
+        d.rectangle([0, 0, s - 1, s - 1], fill=255)
+        d.rectangle([9, 9, s - 10, s - 10], fill=0)
+        _FRAME = (s, f.resize((s // 2, s // 2)), m.resize((s // 2, s // 2)).point(lambda v: 255 if v > 128 else 0))
+    return _FRAME
+
+
+def find_slots(img, strong=22, weak=24):
+    """그림(영역 캡처)에서 획득 아이템 칸을 찾아 [(x, y, 크기)] (아이템 그림 부분, 영역 기준 좌표).
+    칸 테두리 그림과 비교 → 테두리 모양이 거의 같은 곳만 칸으로 인정 (바닥 무늬·불빛에 안 속게)"""
+    from PIL import ImageChops, ImageStat
+    S, F, M = _frame_tpl()
+    h = 2
+    small = img.resize((img.width // h, img.height // h))
+    W, H = small.size
+    s = S // h
+    if W < s or H < s:
         return []
-    _, y, slots = best
+    res = []
+    for y in range(0, H - s + 1):
+        for x in range(0, W - s + 1):
+            c = small.crop((x, y, x + s, y + s))
+            res.append((sum(ImageStat.Stat(ImageChops.difference(c, F), M).mean) / 3, x * h, y * h))
+    res.sort()
+    if not res or res[0][0] > strong:
+        return []
+    top_y = res[0][2]
+    picks = []
+    for sc, x, y in res:
+        if sc > weak:
+            break
+        if abs(y - top_y) > 6 or (sc > strong and abs(y - top_y) > 2):
+            continue                                   # 칸은 모두 같은 줄에 뜸
+        if all(abs(x - px) > S * 0.7 for _, px, _ in picks):
+            picks.append((sc, x, y))
+    off = (S - ICON) // 2
     out = []
-    std = min(b - a + 1 for a, b in slots)                # 칸 크기 (창 크기에 따라 달라짐, 가장 깔끔한 칸 기준)
-    for a, b in slots:
-        size = std
-        a = (a + b) // 2 - std // 2
-        b = a + std - 1
-        sc = size / SLOT
-        icon = int(round(ICON * sc))
-        cx = (a + b) // 2
-        cy = y - 3 + size // 2                     # 이 줄은 테두리 위끝보다 3줄쯤 아래
-        x0, y0 = cx - icon // 2, cy - icon // 2
-        if x0 >= 0 and y0 >= 0 and x0 + icon <= w and y0 + icon <= h:
-            out.append((x0, y0, icon))
+    for sc, x, y in sorted(picks, key=lambda p: p[1]):
+        x0, y0 = x + off, y + off
+        if x0 + ICON <= img.width and y0 + ICON <= img.height:
+            out.append((x0, y0, ICON))
     return out
 
 
@@ -179,17 +185,25 @@ class IconDB:
             self.templates = t
         return len(t)
 
-    def _score(self, c, tm):
+    def _score(self, c, tm, cmask=None):
+        """아이템 모양(그림 마스크) + 칸 안에 보이는 물체(칸 마스크)를 합친 부분의 색 차이
+        → 작은 그림이 어두운 칸과 우연히 비슷해지는 것을 막음"""
         from PIL import ImageChops, ImageStat
         im, mask = tm
-        return sum(ImageStat.Stat(ImageChops.difference(c, im), mask).mean) / 3
+        m = ImageChops.lighter(mask, cmask) if cmask is not None else mask
+        return sum(ImageStat.Stat(ImageChops.difference(c, im), m).mean) / 3
+
+    @staticmethod
+    def _cmask(c):
+        return c.convert("L").point(lambda v: 255 if v > 45 else 0)
 
     def match(self, crop):
         """칸 그림 하나 → (이름, 차이, 2등과의 차이). 아이템 모양 부분(마스크)만 비교"""
         c = crop.convert("RGB").resize((28, 28))
+        cm = self._cmask(c)
         with self.lock:
             items = list(self.templates.items())
-        scores = sorted((self._score(c, tm), n) for n, tm in items)
+        scores = sorted((self._score(c, tm, cm), n) for n, tm in items)
         if not scores:
             return None, 999, 0
         second = scores[1][0] if len(scores) > 1 else 999
@@ -204,7 +218,7 @@ class IconDB:
             items = list(self.templates.items())
         if not items:
             return None, 999, 0
-        coarse = sorted((self._score(c, tm), n) for n, tm in items)[:top]
+        coarse = sorted((self._score(c, tm, self._cmask(c)), n) for n, tm in items)[:top]
         step = max(1, round(sz / 28))
         reach = max(2, round(sz * 8 / 56))
         shifted = []
@@ -218,7 +232,7 @@ class IconDB:
         for _, n in coarse:
             tm = self.templates.get(n)
             if tm:
-                best.append((min(self._score(sc, tm) for sc in shifted or [c]), n))
+                best.append((min(self._score(sc, tm, self._cmask(sc)) for sc in shifted or [c]), n))
         best.sort()
         second = best[1][0] if len(best) > 1 else 999
         return best[0][1], best[0][0], second - best[0][0]
