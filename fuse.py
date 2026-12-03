@@ -71,8 +71,9 @@ class LootFuser:
         if same:
             # (거래불가) 구분은 그림으로 알 수 없으니 글자를 따름
             name = txt["name"] if "(거래불가)" in txt["name"] and txt["conf"] >= 0.9 else img["name"]
-            learn = (txt["name"] if "(거래불가)" not in txt["name"] else img["name"], img["crop"]) \
-                if txt["conf"] >= 1.0 and img.get("crop") is not None else None
+            # 글자와 그림이 같은 아이템이라고 하면 (글자가 조금 깨졌어도) 믿을 만함 → 그 칸 그림을 배움
+            learn = (img["name"].replace("(거래불가)", "").strip(), img["crop"]) \
+                if img.get("crop") is not None else None
             return (name, "글자+그림", learn)
         # 이름이 다름: 그림이 확실하면 그림, 아니면 확실한 글자
         if img["diff"] <= self.IMG_SURE or txt["conf"] < 0.9:
