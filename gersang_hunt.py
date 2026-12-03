@@ -3293,59 +3293,63 @@ class App:
         self.bt_update.pack(side="right", padx=(0, 3), after=self.bt_check)
 
     def check_update_now(self):
+        """업데이트 버튼: 묻지 않고 바로 확인 → 새 버전이 있으면 받아서 다시 켬 (기록은 자동 저장)"""
         if not REPO:
             messagebox.showinfo(APP_NAME, f"현재 버전 v{VERSION}\n직접 빌드한 버전이라 자동 업데이트를 쓰지 않아요.",
                                 parent=self.root)
             return
-        try:
-            seed = updater.check_seed(REPO, self.settings.get("seed_version", SEED_VERSION))
-            if seed:
-                self._apply_seed(*seed)
-            info = updater.check(REPO, VERSION)
-        except Exception as ex:
-            messagebox.showerror(APP_NAME, f"업데이트 확인 실패: {ex}", parent=self.root)
+        if getattr(self, "_updating", False):
             return
-        if not info:
-            messagebox.showinfo(APP_NAME, f"최신 버전이에요 (v{VERSION})\n시세 기준일 "
-                                          f"{self.settings.get('seed_version', SEED_VERSION)}", parent=self.root)
-            return
-        self.update_info = info
-        self._show_update()
-        self.start_update()
+        self._updating = True
+        self.bt_check.config(text="확인 중…")
 
-    def start_update(self):
-        info = self.update_info
-        if self.pending_update and os.path.exists(self.pending_update) and (
-                not info or updater.parse_ver(self.pending_version) >= updater.parse_ver(info["version"])):
-            self._finish_update(self.pending_update)   # 받아 둔 게 최신이면 바로 재시작
-            return
-        self.pending_update = None
-        if not info:
-            return
-        notes = info["notes"][:600] or "(변경 내용 없음)"
-        if not messagebox.askyesno(APP_NAME, f"새 버전 v{info['version']} (현재 v{VERSION})\n\n{notes}\n\n"
-                                             "지금 업데이트할까요? 기록은 자동 저장되고 프로그램이 다시 켜져요.",
-                                   parent=self.root):
-            return
-        if not updater.can_self_update():
-            webbrowser.open(f"https://github.com/{REPO}/releases/latest")
-            return
-        self.bt_update.config(text="내려받는 중… 0%")
-
-        def prog(got, total):
-            if total:
-                self.root.after(0, lambda: self.bt_update.config(text=f"내려받는 중… {got * 100 // total}%"))
+        def done(msg=None):
+            self._updating = False
+            self.bt_check.config(text="업데이트")
+            if msg:
+                self.notice(msg, ms=6000)
 
         def work():
+            try:
+                seed = updater.check_seed(REPO, self.settings.get("seed_version", SEED_VERSION))
+                if seed:
+                    self.root.after(0, lambda: self._apply_seed(*seed))
+                info = updater.check(REPO, VERSION)
+            except Exception as ex:
+                err = str(ex)
+                self.root.after(0, lambda: done(f"업데이트 확인 실패: {err}"))
+                return
+            if not info:
+                sv = self.settings.get("seed_version", SEED_VERSION)
+                self.root.after(0, lambda: done(f"최신 버전이에요 (v{VERSION}) · 시세 기준일 {sv}"))
+                return
+            self.update_info = info
+            if self.pending_update and os.path.exists(self.pending_update) and \
+                    updater.parse_ver(self.pending_version) >= updater.parse_ver(info["version"]):
+                self.root.after(0, lambda: self._finish_update(self.pending_update))   # 받아 둔 게 최신 → 바로 재시작
+                return
+            if not updater.can_self_update():
+                self.root.after(0, lambda: (done(), webbrowser.open(f"https://github.com/{REPO}/releases")))
+                return
+            v = info["version"]
+            self.root.after(0, lambda: self.notice(f"v{v} 받는 중… 다 받으면 자동으로 다시 켜져요", ms=0))
+
+            def prog(got, total):
+                if total:
+                    self.root.after(0, lambda: self.bt_check.config(text=f"받는 중 {got * 100 // total}%"))
             try:
                 new = updater.download(info, prog)
             except Exception as ex:
                 err = str(ex)
-                self.root.after(0, lambda: (messagebox.showerror(APP_NAME, f"업데이트 실패: {err}", parent=self.root),
-                                            self._show_update()))
+                self.root.after(0, lambda: done(f"업데이트 받기 실패: {err}"))
                 return
-            self.root.after(0, lambda: self._finish_update(new))
+            self.root.after(0, lambda: (self.notice(f"v{v} 적용 중… 잠시 후 다시 켜져요", ms=0),
+                                        self.root.after(800, lambda: self._finish_update(new))))
         threading.Thread(target=work, daemon=True).start()
+
+    def start_update(self):
+        """'⬆ 새 버전' 버튼도 묻지 않고 바로 진행"""
+        self.check_update_now()
 
     def _finish_update(self, new):
         self.autosave(reschedule=False, resume=True)
