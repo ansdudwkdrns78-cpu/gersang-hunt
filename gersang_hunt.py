@@ -193,6 +193,24 @@ class HotkeyThread(threading.Thread):
         self.q = out_q
         self.failed = []
 
+    def set_bindings(self, bindings):
+        """설정에서 단축키를 바꾸면 바로 적용"""
+        self.bindings = dict(bindings)
+        self._ver = getattr(self, "_ver", 0) + 1
+
+    def _keys(self):
+        self.failed = []
+        keys = []
+        for action, key in self.bindings.items():
+            if not key:
+                continue
+            mods, vk = parse_hotkey(key)
+            if vk is None:
+                self.failed.append(key)
+                continue
+            keys.append((action, mods, vk))
+        return keys
+
     def run(self):
         if os.name != "nt":
             return
@@ -201,15 +219,13 @@ class HotkeyThread(threading.Thread):
         gks = ctypes.windll.user32.GetAsyncKeyState
         gks.restype = ctypes.c_short
         mod_vk = {0x1: (0x12,), 0x2: (0x11,), 0x4: (0x10,), 0x8: (0x5B, 0x5C)}
-        keys = []
-        for action, key in self.bindings.items():
-            mods, vk = parse_hotkey(key)
-            if vk is None:
-                self.failed.append(key)
-                continue
-            keys.append((action, mods, vk))
+        ver = getattr(self, "_ver", 0)
+        keys = self._keys()
         down = {}
         while True:
+            if getattr(self, "_ver", 0) != ver:
+                ver = self._ver
+                keys = self._keys()
             for action, mods, vk in keys:
                 now = bool(gks(vk) & 0x8000)
                 if now and not down.get(vk):
@@ -801,6 +817,7 @@ class App:
         m.add_command(label="전투 감지 설정…", command=self.open_detect_settings)
         m.add_command(label="전리품 인식 설정…", command=self.open_ocr_settings)
         m.add_command(label="현재 영역을 기본값 파일로 저장 (배포용)", command=self.export_defaults)
+        m.add_command(label="단축키 설정…", command=self.open_hotkey_settings)
         m.add_command(label="단축키 안내", command=self.show_help)
         m.add_separator()
         self.var_auto_up = tk.BooleanVar(value=bool(self.settings.get("auto_update", True)))
@@ -1166,14 +1183,129 @@ class App:
             "· 완료 전투 칸 우클릭: ±1 보정, 진행 중 전투 취소\n"
             "· 전리품 칩 우클릭: 수량·단가·상재/육의전 수정, 삭제\n"
             "· 창 아무 곳이나 끌어서 이동, 창 가장자리를 끌어서 크기 조절, 우클릭 메뉴\n"
-            "· 단축키 변경: settings.json 의 hotkeys (예: \"CTRL+F9\")\n"
+            "· 단축키 변경: 설정 → 단축키 설정 (클라마다 원하는 키 지정)\n"
             "· 단가: prices.csv (메뉴 → 시세표 다시 읽기)"), parent=self.root)
+
+    def open_hotkey_settings(self):
+        """클라마다 화면 전환 단축키 지정 (버튼을 누른 뒤 원하는 키를 누르면 바뀜)"""
+        if getattr(self, "hk_win", None) and self.hk_win.winfo_exists():
+            self.hk_win.lift()
+            return
+        w = tk.Toplevel(self.root)
+        w.title("단축키 설정")
+        w.configure(bg=BG, padx=14, pady=10)
+        w.attributes("-topmost", True)
+        w.resizable(False, False)
+        w.geometry(f"+{self.root.winfo_x()}+{self.root.winfo_y() + self.root.winfo_height() + 4}")
+        self.hk_win = w
+        tk.Label(w, text="클라 단축키", bg=BG, fg=TEXT, font=F(10, True)).grid(row=0, column=0, columnspan=3, sticky="w")
+        tk.Label(w, text="버튼을 누른 뒤 원하는 키를 누르세요. (예: F10, CTRL+1, ALT+F2)\n"
+                         "Esc = 취소, Delete = 단축키 없음",
+                 bg=BG, fg=SUB, font=F(8), justify="left").grid(row=1, column=0, columnspan=3, sticky="w", pady=(2, 8))
+        hk = self.settings["hotkeys"]
+        btns = {}
+        state = {"wait": None}
+        msg = tk.Label(w, text="", bg=BG, fg=GOLD, font=F(8))
+        msg.grid(row=9, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
+        def label(a):
+            return hk.get(a) or "(없음)"
+
+        def paint():
+            for a, b in btns.items():
+                b.config(text=("키를 누르세요…" if state["wait"] == a else label(a)),
+                         fg=(GOLD if state["wait"] == a else TEXT))
+
+        def start(a):
+            state["wait"] = a
+            self.hk.set_bindings({})                         # 키를 고르는 동안은 단축키 잠시 끔 (눌러도 클라 전환 안 되게)
+            msg.config(text="")
+            paint()
+            w.focus_force()
+
+        def stop_wait():
+            state["wait"] = None
+            self.hk.set_bindings(hk)
+
+        def keyname(e):
+            ks = e.keysym.upper()
+            if ks in ("SHIFT_L", "SHIFT_R", "CONTROL_L", "CONTROL_R", "ALT_L", "ALT_R", "WIN_L", "WIN_R"):
+                return None                                  # 조합키만 누른 상태 → 다음 키 기다림
+            names = {"PRIOR": "PAGEUP", "NEXT": "PAGEDOWN", "SCROLL_LOCK": "SCROLLLOCK", "GRAVE": "`"}
+            ks = names.get(ks, ks)
+            if ks.startswith("KP_") and ks[3:].isdigit():
+                ks = "NUM" + ks[3:]
+            if ks not in VK:
+                return ""
+            mods = []
+            if e.state & 0x4:
+                mods.append("CTRL")
+            if e.state & 0x20000 or e.state & 0x8:
+                mods.append("ALT")
+            if e.state & 0x1:
+                mods.append("SHIFT")
+            return "+".join(mods + [ks])
+
+        def on_key(e):
+            a = state["wait"]
+            if not a:
+                return
+            if e.keysym == "Escape":
+                stop_wait()
+                paint()
+                return "break"
+            if e.keysym in ("Delete", "BackSpace"):
+                key = ""
+            else:
+                key = keyname(e)
+                if key is None:
+                    return "break"
+                if not key:
+                    msg.config(text="그 키는 쓸 수 없어요. F1~F12, 숫자, 영문, Home/End 등을 써 주세요")
+                    return "break"
+                if not any(m in key for m in ("CTRL", "ALT", "SHIFT")) and not key.startswith(("F", "NUM", "PAUSE", "SCROLL", "INSERT", "HOME", "END", "PAGE")) \
+                        or key in ("F",):
+                    msg.config(text="글자·숫자 키는 게임 입력과 겹쳐요. CTRL/ALT/SHIFT와 함께 눌러 주세요 (예: CTRL+1)")
+                    return "break"
+                for other, k in hk.items():
+                    if other != a and k and k == key:
+                        n = other.replace("client", "")
+                        msg.config(text=f"{key} 는 이미 {n}번 클라 단축키예요")
+                        return "break"
+            hk[a] = key
+            self.settings["hotkeys"] = hk
+            self.save_settings()
+            stop_wait()
+            paint()
+            msg.config(text="저장했어요 · 바로 적용됨")
+            return "break"
+
+        for r, a in enumerate(("client1", "client2", "client3")):
+            tk.Label(w, text=f"{r + 1}번 클라", bg=BG, fg=TEXT, font=F(9)).grid(row=2 + r, column=0, sticky="w", pady=3)
+            b = tk.Button(w, text=label(a), width=14, bg=PANEL, fg=TEXT, activebackground=BADGE, activeforeground=TEXT,
+                          relief="flat", bd=0, font=F(9, True), cursor="hand2", command=lambda a=a: start(a))
+            b.grid(row=2 + r, column=1, sticky="w", padx=(10, 0), pady=3)
+            btns[a] = b
+
+        def reset():
+            hk.update(DEFAULT_SETTINGS["hotkeys"])
+            self.settings["hotkeys"] = hk
+            self.save_settings()
+            self.hk.set_bindings(hk)
+            state["wait"] = None
+            paint()
+            msg.config(text="기본값(F10 / F11 / F12)으로 되돌렸어요")
+
+        self._btn(w, "기본값", reset, pack=False).grid(row=8, column=0, sticky="w", pady=(8, 0))
+        self._btn(w, "닫기", w.destroy, pack=False).grid(row=8, column=1, sticky="e", pady=(8, 0))
+        w.bind("<KeyPress>", on_key)
+        w.bind("<Destroy>", lambda e: e.widget is w and self.hk.set_bindings(hk))   # 창을 닫으면 단축키 다시 켬
 
     def _warn_hotkeys(self):
         if self.hk.failed:
             messagebox.showwarning(APP_NAME, "다른 프로그램이 이미 쓰고 있어 등록하지 못한 단축키: "
                                    + ", ".join(self.hk.failed)
-                                   + "\nsettings.json 에서 다른 키로 바꿔 주세요.", parent=self.root)
+                                   + "\n설정 → 단축키 설정에서 다른 키로 바꿔 주세요.", parent=self.root)
 
     # ------------------------------------------------------------ 동작
     def toggle_run(self):
