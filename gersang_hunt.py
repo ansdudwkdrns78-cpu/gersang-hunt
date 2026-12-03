@@ -1344,7 +1344,7 @@ class App:
             mods = []
             if e.state & 0x4:
                 mods.append("CTRL")
-            if e.state & 0x20000 or e.state & 0x8:
+            if e.state & 0x20000:                         # Windows Tk: ALT = 0x20000 (0x8 은 NumLock 켜짐이라 무시)
                 mods.append("ALT")
             if e.state & 0x1:
                 mods.append("SHIFT")
