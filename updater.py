@@ -14,10 +14,13 @@ UA = {"User-Agent": "GersangHunt-Updater", "Accept": "application/vnd.github+jso
 
 def parse_ver(v):
     """버전 비교용 키. 새 번호 체계(0.01, 0.02 … 두 자리)는 예전 체계(3.16.5 처럼 세 자리)보다 항상 새것"""
-    v = (v or "").split("-")[0]                      # '0.26-test1' 같은 시험판은 0.26 으로 봄
-    nums = [int(x) for x in re.findall(r"\d+", v)[:3]]
+    v = v or ""
+    main, _, tag = v.partition("-")
+    nums = [int(x) for x in re.findall(r"\d+", main)[:3]]
     epoch = 1 if len(nums) == 2 else 0
-    return (epoch,) + tuple(nums + [0] * (3 - len(nums)))
+    t = re.findall(r"\d+", tag)
+    test = (0, int(t[0]) if t else 0) if tag else (1, 0)   # '0.26-test3' 시험판 < '0.26' 정식판 (시험판 쓰던 사람도 정식판으로 업데이트)
+    return (epoch,) + tuple(nums + [0] * (3 - len(nums))) + test
 
 
 def check(repo, current, timeout=8):
