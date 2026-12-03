@@ -51,9 +51,94 @@ if getattr(sys, "frozen", False):
 else:
     BASE = os.path.dirname(os.path.abspath(__file__))
 
-# 프로그램이 만드는 파일은 전부 exe 옆의 'GersangHunt_data' 폴더 하나에 모음 (다운로드 폴더가 지저분해지지 않게)
-DATA = os.path.join(BASE, "GersangHunt_data")
+def _documents_dir():
+    """'내 문서' 폴더 (OneDrive 등으로 옮겨 둔 경우도 Windows가 알려 주는 실제 위치)"""
+    if os.name == "nt":
+        try:
+            import ctypes
+            buf = ctypes.create_unicode_buffer(260)
+            if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0 and buf.value:
+                return buf.value
+        except Exception:
+            pass
+    return os.path.join(os.path.expanduser("~"), "Documents")
+
+
+def _pick_data():
+    """프로그램 기록(달력·사냥 기록·시세표·배운 그림 등)을 둘 곳.
+    exe 위치와 상관없는 '내 문서\\GersangHunt' → 새 버전을 다른 폴더에 받거나 예전 폴더를 지워도 기록이 그대로"""
+    if not getattr(sys, "frozen", False):
+        return os.path.join(BASE, "GersangHunt_data")          # 개발용으로 직접 실행할 때
+    for root in (_documents_dir(), os.environ.get("LOCALAPPDATA", "")):
+        if not root:
+            continue
+        d = os.path.join(root, "GersangHunt")
+        try:
+            os.makedirs(d, exist_ok=True)
+            t = os.path.join(d, ".write_test")
+            with open(t, "w") as f:
+                f.write("ok")
+            os.remove(t)
+            return d
+        except OSError:
+            continue
+    return os.path.join(BASE, "GersangHunt_data")
+
+
+OLD_DATA = os.path.join(BASE, "GersangHunt_data")      # 예전 위치: exe 옆
+DATA = _pick_data()
 os.makedirs(DATA, exist_ok=True)
+MOVED_MARK = "기록을 옮겼어요.txt"
+
+
+def migrate_data_folder(old=None, force=False):
+    """exe 옆 GersangHunt_data(예전 위치)의 기록을 새 위치로 합침. 한 번 옮기면 표시 파일을 남겨 다시 안 함.
+    달력은 날짜별로 합치고(같은 날은 금액이 큰 쪽), 나머지 파일은 새 위치에 없는 것만 복사"""
+    import shutil
+    old = old or OLD_DATA
+    if os.path.normcase(os.path.abspath(old)) == os.path.normcase(os.path.abspath(DATA)) or not os.path.isdir(old):
+        return 0
+    if os.path.exists(os.path.join(old, MOVED_MARK)) and not force:
+        return 0
+    n = 0
+    try:
+        od = load_json(os.path.join(old, "daily_profit.json"), {}) or {}
+        nd = load_json(os.path.join(DATA, "daily_profit.json"), {}) or {}
+        for day, v in od.items():
+            if day == "_pending" and isinstance(v, dict):
+                p = nd.setdefault("_pending", {})
+                for k, x in v.items():
+                    p[k] = int(p.get(k, 0)) + int(x or 0)
+            elif day not in nd or (isinstance(v, dict) and isinstance(nd.get(day), dict)
+                                   and int(v.get("total", 0)) > int(nd[day].get("total", 0))):
+                nd[day] = v
+                n += 1
+        if od:
+            save_json(os.path.join(DATA, "daily_profit.json"), nd)
+        for rootd, dirs, files in os.walk(old):
+            rel = os.path.relpath(rootd, old)
+            tgt = os.path.join(DATA, rel) if rel != "." else DATA
+            os.makedirs(tgt, exist_ok=True)
+            for f in files:
+                if f == "daily_profit.json" and rel == ".":
+                    continue
+                src, dst = os.path.join(rootd, f), os.path.join(tgt, f)
+                if f == "hunt_log.csv" and rel == "." and os.path.exists(dst):
+                    have = set(open(dst, encoding="utf-8-sig", errors="ignore").read().splitlines())
+                    add = [ln for ln in open(src, encoding="utf-8-sig", errors="ignore").read().splitlines()[1:]
+                           if ln and ln not in have]
+                    if add:
+                        with open(dst, "a", encoding="utf-8") as fo:
+                            fo.write("\n".join(add) + "\n")
+                    continue
+                if not os.path.exists(dst):
+                    shutil.copy2(src, dst)
+        with open(os.path.join(old, MOVED_MARK), "w", encoding="utf-8") as f:
+            f.write(f"이 폴더의 기록은 {DATA} 로 옮겼어요.\n"
+                    "이제 프로그램은 그 폴더를 씁니다. 이 폴더는 지워도 돼요.\n")
+    except Exception:
+        pass
+    return n
 
 P_SETTINGS = os.path.join(DATA, "settings.json")
 P_SESSION = os.path.join(DATA, "session.json")
@@ -812,6 +897,7 @@ class App:
         m.add_command(label="프로그램 데이터 폴더 열기", command=lambda: self._open(DATA))
         m.add_command(label="사냥 기록 파일 열기 (저장·초기화 기록)", command=lambda: self._open(P_LOG) if os.path.exists(P_LOG)
                       else self.notice("아직 저장한 사냥 기록이 없어요", ms=4000))
+        m.add_command(label="다른 폴더의 기록 가져오기 (예전 달력 등)…", command=self.import_old_data)
         m.add_command(label="사냥 리포트 폴더 열기", command=lambda: (os.makedirs(os.path.join(DATA, "리포트"), exist_ok=True),
                                                                    self._open(os.path.join(DATA, "리포트"))))
         m.add_command(label="전투 감지 설정…", command=self.open_detect_settings)
@@ -1185,6 +1271,24 @@ class App:
             "· 창 아무 곳이나 끌어서 이동, 창 가장자리를 끌어서 크기 조절, 우클릭 메뉴\n"
             "· 단축키 변경: 설정 → 단축키 설정 (클라마다 원하는 키 지정)\n"
             "· 단가: prices.csv (메뉴 → 시세표 다시 읽기)"), parent=self.root)
+
+    def import_old_data(self):
+        """휴지통에서 되살린 예전 프로그램 폴더 등에서 달력·사냥 기록·배운 그림을 가져와 합침"""
+        from tkinter import filedialog
+        d = filedialog.askdirectory(parent=self.root, title="예전 프로그램 폴더 (또는 그 안의 GersangHunt_data) 고르기")
+        if not d:
+            return
+        for cand in (d, os.path.join(d, "GersangHunt_data"), os.path.join(d, "GersangHunt", "GersangHunt_data")):
+            if os.path.exists(os.path.join(cand, "daily_profit.json")) or os.path.exists(os.path.join(cand, "settings.json")):
+                d = cand
+                break
+        else:
+            messagebox.showinfo(APP_NAME, "그 폴더에서 기록(daily_profit.json)을 찾지 못했어요.\n"
+                                "예전 프로그램 폴더나 그 안의 GersangHunt_data 폴더를 골라 주세요.", parent=self.root)
+            return
+        n = migrate_data_folder(d, force=True)
+        self.ledger = DailyLedger(P_DAILY)
+        self.notice(f"예전 기록을 가져왔어요 · 달력 {n}일 추가 (같은 날은 금액이 큰 쪽)", ms=8000)
 
     def open_hotkey_settings(self):
         """클라마다 화면 전환 단축키 지정 (버튼을 누른 뒤 원하는 키를 누르면 바뀜)"""
@@ -3960,6 +4064,7 @@ if __name__ == "__main__":
         except OSError:
             pass
         sys.exit(0)
+    migrate_data_folder()                                 # 예전 위치(exe 옆) 기록 → 내 문서\GersangHunt
     migrate_old_files()
     ensure_files()
     App().run()
