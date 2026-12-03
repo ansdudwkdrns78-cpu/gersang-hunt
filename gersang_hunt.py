@@ -4030,6 +4030,18 @@ def ensure_files():
         db.save()
         st["seed_version"] = SEED_VERSION
         save_json(P_SETTINGS, {**DEFAULT_SETTINGS, **st})
+    else:                                     # 시세표가 예전 폴더에서 옮겨 오는 등으로 빠진 아이템이 있으면 채움 (있는 줄은 그대로)
+        try:
+            db = PriceDB(P_PRICES)
+            seed = PriceDB(seed_path) if os.path.exists(seed_path) else None
+            miss = [n for n in (seed.items if seed else {}) if n not in db.items]
+            for n in miss:
+                v = seed.items[n]
+                db.items[n] = {"price": v["price"], "kind": v["kind"], "sang": v.get("sang", 0), "user": False}
+            if miss:
+                db.save()
+        except Exception:
+            pass
 
 
 def single_instance():
