@@ -65,6 +65,8 @@ def _probe_next(repo, rels, current, timeout):
     if not best:
         return []
     major, minor = best[1], best[2]
+    if best[4] == 0:                                 # 시험판을 쓰는 중이면 같은 번호의 정식판도 확인
+        minor -= 1
     found, misses = [], 0
     while misses < 2 and len(found) < 20:
         minor += 1
