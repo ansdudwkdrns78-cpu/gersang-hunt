@@ -24,7 +24,7 @@ from ocr import CrossDedup, LineTracker, LootParser, WinOcr, char_of
 from version import REPO, VERSION
 from detect import (cursor_pos, focus_window, window_alive, foreground_window, window_exe, window_pid, GRID, POSITIONS, monitors, place_window, window_frame, window_title, Detector, WindowRegistry, capture_thumb, client_rect, grab, root_window_at, set_dpi_aware,
                     to_relative, virtual_screen, window_pid)
-from core import (DailyLedger, PriceDB, Session, append_log, fmt_hms, fmt_money, fmt_money_short,
+from core import (DailyLedger, PriceDB, Session, same_item, append_log, fmt_hms, fmt_money, fmt_money_short,
                   load_json, save_json)
 
 APP_NAME = "거상 사냥 측정기"
@@ -2897,7 +2897,7 @@ class App:
                     self.ocr_state[i] = ("idle", time.monotonic())
                 elif kind == "loot" and i < len(self.sessions):
                     r, line = msg[2], msg[3]
-                    name, qty, known = r[0], r[1], r[2]
+                    name, qty, known = same_item(r[0]), r[1], r[2]
                     if not known and name not in self.db.items:
                         tag = r[3] if len(r) > 3 else ""
                         if not str(tag).startswith("base="):     # 시세표에 없는 아이템은 넣지 않음

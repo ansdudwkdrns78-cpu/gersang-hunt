@@ -39,6 +39,24 @@ def expand_names(text):
     return [text.strip()]
 
 
+
+# 같은 아이템인데 이름이 다르게 들어오는 것 → 하나의 이름으로 (전리품 목록에 따로 뜨지 않게)
+SAME_ITEM = {
+    "별의 원석(거래불가)": "별의 원석",      # 별의 원석은 원래 거래불가 아이템 (0원)
+}
+
+
+def same_item(name):
+    if not name:
+        return name
+    if name in SAME_ITEM:
+        return SAME_ITEM[name]
+    k = name.replace(" ", "")
+    for a, b in SAME_ITEM.items():
+        if a.replace(" ", "") == k:
+            return b
+    return name
+
 class PriceDB:
     """prices.csv : 아이템,단가,구분,직접수정
     구분 = 육의전 / 상재x1.3 / 상재(고정가) / 직접입력 / 거래불가
@@ -261,6 +279,7 @@ class Session:
         self.battles = max(0, self.battles + d)
 
     def add_loot(self, name, qty=1):
+        name = same_item(name)
         q = self.loot.get(name, 0) + int(qty)
         if q <= 0:
             self.loot.pop(name, None)
@@ -313,7 +332,10 @@ class Session:
         s.battle_acc = float(d.get("battle_acc", 0))
         s.battles = int(d.get("battles", 0))
         s.last_battle = float(d.get("last_battle", 0))
-        s.loot = {k: int(v) for k, v in d.get("loot", {}).items()}
+        s.loot = {}
+        for k, v in d.get("loot", {}).items():          # 같은 아이템 다른 이름(별의 원석(거래불가) 등)은 하나로 합침
+            k = same_item(k)
+            s.loot[k] = s.loot.get(k, 0) + int(v)
         s.started_at = d.get("started_at")
         s.ended_at = d.get("ended_at")
         s.credited = dict(d.get("credited") or {})
