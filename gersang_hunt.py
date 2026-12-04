@@ -3743,11 +3743,50 @@ class App:
             tk.Radiobutton(kb, text=k, value=k, variable=v_k, bg=BG, fg=col, selectcolor=PANEL, command=kind_changed,
                            activebackground=BG, activeforeground=col, font=F(9, True)).pack(side="left", padx=(0, 6))
 
-        def open_geota():                                  # 브라우저에서 거타 청룡 육의전 매물 보기 → 최저가를 보고 단가에 입력
+        def clip():
+            try:
+                return w.clipboard_get()
+            except Exception:
+                return ""
+
+        def clip_price(t):
+            """복사한 글자에서 가격 찾기: 숫자만 복사 → 그 숫자 / 페이지 전체 복사 → 쉼표 붙은 금액 중 가장 작은 값"""
+            t = (t or "").strip()
+            if not t or len(t) > 200000:
+                return None
+            one = re.fullmatch(r"[^\d]{0,6}(\d[\d,]*)\s*(원|냥)?\s*", t)
+            if one:
+                v = int(one.group(1).replace(",", ""))
+                return v if v > 0 else None
+            # 거타 매물 목록의 가격은 '400,000냥' 모양 (위쪽 '41.0 만냥' 요약·'9,360 개 등록' 같은 숫자는 제외)
+            vals = [int(x.replace(",", "")) for x in re.findall(r"(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d{3,})냥", t)]
+            vals = [v for v in vals if v >= 100]
+            return min(vals) if vals else None
+
+        def watch_clip(base, until):
+            """'거타에서 보기' 뒤 몇 분 동안 복사한 내용을 지켜보다가 가격이 보이면 단가에 자동 입력"""
+            if not w.winfo_exists() or time.monotonic() > until:
+                return
+            t = clip()
+            if t != base:
+                pr = clip_price(t)
+                if pr:
+                    v_k.set("육의전")
+                    v_p.set(f"{pr:,}")
+                    self.yuk_live[name] = (pr, time.strftime("%H:%M"))
+                    lb_yuk.config(text=f"복사한 내용에서 최저가 {pr:,}원을 넣었어요 · 저장(Enter)을 누르면 적용", fg=YUK)
+                    w.lift()
+                    return
+                base = t
+            w.after(600, lambda: watch_clip(base, until))
+
+        def open_geota():                                  # 브라우저에서 거타 청룡 육의전 매물 보기 → 가격을 복사하면 자동 입력
             from market import URL
             import urllib.parse as _up
             q = re.sub(r"\(?거래불가\)?", "", name).strip()
             webbrowser.open(URL.format(_up.quote(q)))
+            lb_yuk.config(text="사이트에서 최저가 숫자를 드래그해 Ctrl+C 하세요 (페이지 전체 Ctrl+A → Ctrl+C 도 됨) → 자동 입력", fg=YUK)
+            watch_clip(clip(), time.monotonic() + 300)
         tk.Button(kb, text="거타에서 보기", command=open_geota, bg=PANEL, fg=YUK, activebackground=BADGE,
                   activeforeground=YUK, relief="flat", bd=0, font=F(8, True), cursor="hand2", padx=6).pack(side="left", padx=(4, 0))
         tot = tk.Label(w, text="", bg=BG, fg=DIM, font=F(9))
