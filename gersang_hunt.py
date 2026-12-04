@@ -2144,7 +2144,8 @@ class App:
         r.after(150, shot)                               # 버튼 눌림 표시가 사라진 뒤 캡처
 
     def check_game_exit(self):
-        """거상 창이 닫히면(접속 종료) 그 클라의 수익을 오늘 달력에 기입"""
+        """거상 창이 닫히면(접속 종료) 그 클라의 수익을 오늘 달력에 기입 + 사냥 기록에 저장하고 초기화
+        (거상을 다시 켜면 0부터 새로 측정)"""
         for i, sess in enumerate(self.sessions):
             h = self.wins.resolve(i)
             if h:
@@ -2156,9 +2157,21 @@ class App:
                 if sess.running:
                     sess.pause()
                 got = self.ledger.credit(sess, self.db, place=self.settings.get('hunt_place'))
+                saved = False
+                if sess.elapsed() > 0 or sess.loot:     # 거상 종료 = 이번 사냥 끝 → 사냥 기록에 저장하고 새로 시작
+                    try:
+                        self._append_log_safe(sess)
+                        saved = True
+                    except Exception:
+                        saved = False
+                    if saved:
+                        sess.reset()                     # 다시 켜면 0부터 새로 측정
+                        self._chip_sig = None
                 self.autosave(reschedule=False)
-                if got:
-                    self.notice(f"[{sess.name}] 거상 종료 — 오늘 수익에 {fmt_money_short(got)} 기입했어요 (▦ 달력)")
+                msg = f"[{sess.name}] 거상 종료 — "
+                msg += f"오늘 수익에 {fmt_money_short(got)} 기입" if got else "기입할 수익 없음"
+                msg += " · 사냥 기록 저장 후 초기화 (다시 켜면 새로 측정)" if saved else ""
+                self.notice(msg, ms=10000)
                 if getattr(self, "cal_win", None) and self.cal_win.winfo_exists():
                     self._cal_draw()
 
