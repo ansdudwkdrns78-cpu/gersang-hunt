@@ -423,43 +423,44 @@ class SlotTracker:
 
 def find_tooltip_icon(img):
     """거상 아이템 설명창(가방에서 마우스를 올리면 뜨는 창)의 아이템 그림 칸 찾기 → (x, y, 크기) 또는 None.
-    설명창의 그림 칸은 회색(약 132) 두 줄짜리 정사각형 테두리 (1024x768 기준 바깥 63px)"""
+    설명창의 그림 칸은 회색(127~132) 두 줄짜리 정사각형 테두리 (1024x768 기준 바깥 약 61~63px).
+    아이템 그림이 테두리 일부를 덮는 경우가 많아서, 네 변 중 두 변 이상이 뚜렷하고 네 변 합계가 충분하면 인정"""
     import numpy as np
     a = np.asarray(img.convert("RGB"), dtype=np.int16)
     H, W = a.shape[:2]
     mx, mn = a.max(axis=2), a.min(axis=2)
-    g = (abs(a[..., 0] - 132) < 16) & (mx - mn < 8)
+    g = ((abs(a[..., 0] - 130) < 16) & (mx - mn < 8)).astype(np.int32)
+    if g.sum() < 60:
+        return None
+    rc = np.zeros((H, W + 1), np.int32)
+    rc[:, 1:] = np.cumsum(g, axis=1)
+    cc = np.zeros((H + 1, W), np.int32)
+    cc[1:, :] = np.cumsum(g, axis=0)
     best = None
-    for y in range(0, H - 50):
-        row = g[y]
-        if row.sum() < 45:
-            continue
-        x = 0
-        while x < W:
-            if not row[x]:
-                x += 1
-                continue
-            x0 = x
-            while x < W and row[x]:
-                x += 1
-            L = x - x0
-            if 50 <= L <= 80 and y + L + 2 < H:
-                x1 = x0 + L - 1 + 1                     # 오른쪽 테두리는 줄 끝 바로 옆일 수 있음
-                cols = []
-                for cx in (x0, x0 + 1):
-                    cols.append(g[y:y + L, cx].mean())
-                left = max(cols)
-                right = max(g[y:y + L, min(W - 1, xx)].mean() for xx in (x0 + L - 2, x0 + L - 1, x0 + L))
-                bottom = max(g[min(H - 1, yy), x0 + 3:x0 + L - 3].mean() for yy in range(y + L - 3, min(H, y + L + 3)))
-                inner = a[y + 4:y + L - 4, x0 + 4:x0 + L - 4]
-                dark = (inner.sum(axis=2) < 150).mean() if inner.size else 0
-                score = left + right + bottom
-                # 아랫변은 아이템 그림이 덮는 경우가 있어 확인하지 않음 (윗변 + 양옆 세로줄로 판단)
-                if left > 0.6 and right > 0.6 and dark > 0.2:
-                    if best is None or score > best[0]:
-                        best = (score, x0, y, L)
-        if best:
+    for L in range(56, 71):
+        if L + 2 > H or L + 2 > W:
             break
+        hl = (rc[:, L:] - rc[:, :-L]) / L                  # hl[y, x] = 가로줄 y 의 x~x+L 회색 비율
+        vl = (cc[L:, :] - cc[:-L, :]) / L                  # vl[y, x] = 세로줄 x 의 y~y+L 회색 비율
+        hh = np.maximum(hl[:-1], hl[1:])                   # 두 줄 두께
+        vv = np.maximum(vl[:, :-1], vl[:, 1:])
+        ny, nx = H - L - 1, W - L - 1
+        if ny <= 0 or nx <= 0:
+            continue
+        top = hh[:ny, :nx]
+        bot = hh[L - 2:L - 2 + ny, :nx]
+        left = vv[:ny, :nx]
+        right = vv[:ny, L - 2:L - 2 + nx]
+        tot = top + bot + left + right
+        strong = (top > 0.7).astype(np.int8) + (bot > 0.7) + (left > 0.7) + (right > 0.7)
+        ok = (tot >= 2.5) & (strong >= 2)
+        if not ok.any():
+            continue
+        t = np.where(ok, tot, 0)
+        k = int(np.argmax(t))
+        y, x = divmod(k, nx)
+        if best is None or t[y, x] > best[0] + 0.05:
+            best = (float(t[y, x]), x, y, L)
     if not best:
         return None
     _, x0, y, L = best
