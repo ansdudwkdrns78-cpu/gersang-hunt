@@ -1951,11 +1951,19 @@ class App:
                 changed = False
                 for n in names:
                     try:
-                        price, _ = yuk_price(n)
-                    except Blocked:
-                        print("geota blocked → 20분 대기")
+                        price, err = yuk_price(n)
+                    except Blocked as ex:
+                        self._yuk_note(f"거타가 요청을 막음 (HTTP {ex}) → 20분 뒤 다시", n, bad=True)
                         time.sleep(1200)
                         break
+                    except Exception as ex:
+                        price, err = None, f"접속 오류 {ex}"
+                    if err and not price:
+                        self._yuk_note(f"조회 실패: {err}", n, bad=True)
+                    elif price:
+                        self._yuk_note(f"{price:,}원", n)
+                    else:
+                        self._yuk_note("매물 없음", n)
                     if price:
                         self.yuk_live[n] = (price, time.strftime("%H:%M"))
                         v = self.db.items.get(n)
@@ -1969,6 +1977,23 @@ class App:
             except Exception as ex:
                 print("yuk live error:", ex)
             time.sleep(120)
+
+    def _yuk_note(self, msg, name="", bad=False):
+        """육의전 실시간 조회 결과 기록 (전리품 수정 창에 표시 + 내 문서\\GersangHunt\\yuk_log.txt, 최근 300줄)"""
+        t = time.strftime("%H:%M")
+        if bad:
+            self.yuk_fail = (msg, t)
+        else:
+            self.yuk_fail = None
+            self.yuk_ok = t
+        try:
+            p = os.path.join(DATA, "yuk_log.txt")
+            lines = open(p, encoding="utf-8").read().splitlines()[-299:] if os.path.exists(p) else []
+            lines.append(f"{time.strftime('%m-%d %H:%M:%S')}  {name}  {msg}")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+        except Exception:
+            pass
 
     def _prices_changed(self):
         self._chip_sig = None
@@ -2798,8 +2823,12 @@ class App:
             if os.path.isdir(d):
                 for f in sorted(os.listdir(d))[-80:]:
                     z.write(os.path.join(d, f), "img/" + f)
+            yp = os.path.join(DATA, "yuk_log.txt")
+            if os.path.exists(yp):
+                z.write(yp, "yuk_log.txt")                    # 육의전 실시간 조회 결과
             lc = self.settings["loot_ocr"]
-            info = {"version": VERSION, "keywords": lc.get("keywords"), "scale": lc.get("scale"),
+            info = {"version": VERSION, "debug": lc.get("debug"), "mode": lc.get("mode", "image"),
+                    "loot_img": self.settings.get("loot_img"), "keywords": lc.get("keywords"), "scale": lc.get("scale"),
                     "battle_only": lc.get("battle_only"), "grace_sec": lc.get("grace_sec"),
                     "clients": {str(i): self.ocr_effective(i)[0] for i in range(len(self.sessions))},
                     "ocr_status": self.ocr_status}
@@ -3663,8 +3692,13 @@ class App:
         orig = {"kind": v_k.get(), "price": it["price"]}
         live = self.yuk_live.get(name)
         if orig["kind"] == "육의전":
-            lb_yuk.config(text=(f"거타 청룡 육의전 최저가 · 2분마다 자동 갱신 (마지막 {live[1]})" if live else
-                                "거타 청룡 육의전 최저가 · 2분마다 자동 갱신 (곧 첫 조회)"), fg=YUK)
+            fail = getattr(self, "yuk_fail", None)
+            if live:
+                lb_yuk.config(text=f"거타 청룡 육의전 최저가 {live[0]:,}원 · 2분마다 자동 갱신 (마지막 {live[1]})", fg=YUK)
+            elif fail:
+                lb_yuk.config(text=f"실시간 조회 안 됨 ({fail[1]}): {fail[0]}"[:90], fg=RED)
+            else:
+                lb_yuk.config(text="거타 청룡 육의전 최저가 · 2분마다 자동 갱신 (곧 첫 조회)", fg=YUK)
 
         def kind_changed():
             if v_k.get() == "육의전":                   # 육의전으로 바꾸면 거타 청룡 최저가를 받아와서 단가에 넣음
@@ -3674,7 +3708,12 @@ class App:
 
                 def work():
                     from market import yuk_price
-                    price, err = yuk_price(name)
+                    try:
+                        price, err = yuk_price(name)
+                    except Exception as ex:
+                        price, err = None, f"거타가 요청을 막음 ({ex})"
+                    self._yuk_note(f"{price:,}원" if price else (f"조회 실패: {err}" if err else "매물 없음"), name,
+                                   bad=bool(err and not price))
 
                     def done():
                         if not w.winfo_exists() or getattr(w, "_yuk_tok", None) is not tok or v_k.get() != "육의전":
@@ -3683,6 +3722,8 @@ class App:
                             v_p.set(f"{price:,}")
                             self.yuk_live[name] = (price, time.strftime("%H:%M"))
                             lb_yuk.config(text=f"거타 청룡 육의전 최저가 {price:,}원 ({time.strftime('%H:%M')}) · 이후 2분마다 자동 갱신", fg=YUK)
+                        elif err:
+                            lb_yuk.config(text=f"거타 조회가 안 돼요: {err}"[:80] + " — 단가를 직접 입력해 주세요", fg=RED)
                         else:
                             lb_yuk.config(text="육의전에 등록된 매물이 없어요 (거타 청룡) — 단가를 직접 입력해 주세요", fg=RED)
                     self.root.after(0, done)
