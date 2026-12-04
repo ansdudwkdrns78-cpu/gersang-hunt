@@ -1953,8 +1953,8 @@ class App:
                     try:
                         price, err = yuk_price(n)
                     except Blocked as ex:
-                        self._yuk_note(f"거타가 요청을 막음 (HTTP {ex}) → 20분 뒤 다시", n, bad=True)
-                        time.sleep(1200)
+                        self._yuk_note(f"거타가 요청을 막음 (HTTP {ex}) → 3시간 뒤 다시", n, bad=True)
+                        time.sleep(3 * 3600)                     # 막힌 상태에서 자꾸 요청하지 않음
                         break
                     except Exception as ex:
                         price, err = None, f"접속 오류 {ex}"
@@ -3696,7 +3696,7 @@ class App:
             if live:
                 lb_yuk.config(text=f"거타 청룡 육의전 최저가 {live[0]:,}원 · 2분마다 자동 갱신 (마지막 {live[1]})", fg=YUK)
             elif fail:
-                lb_yuk.config(text=f"실시간 조회 안 됨 ({fail[1]}): {fail[0]}"[:90], fg=RED)
+                lb_yuk.config(text="거타 자동 조회가 막혀 있어요 — '거타에서 보기'로 최저가를 보고 입력해 주세요", fg=RED)
             else:
                 lb_yuk.config(text="거타 청룡 육의전 최저가 · 2분마다 자동 갱신 (곧 첫 조회)", fg=YUK)
 
@@ -3723,7 +3723,7 @@ class App:
                             self.yuk_live[name] = (price, time.strftime("%H:%M"))
                             lb_yuk.config(text=f"거타 청룡 육의전 최저가 {price:,}원 ({time.strftime('%H:%M')}) · 이후 2분마다 자동 갱신", fg=YUK)
                         elif err:
-                            lb_yuk.config(text=f"거타 조회가 안 돼요: {err}"[:80] + " — 단가를 직접 입력해 주세요", fg=RED)
+                            lb_yuk.config(text=f"거타 자동 조회가 막혀 있어요 ({err[-5:]}) — '거타에서 보기'로 최저가를 보고 입력해 주세요", fg=RED)
                         else:
                             lb_yuk.config(text="육의전에 등록된 매물이 없어요 (거타 청룡) — 단가를 직접 입력해 주세요", fg=RED)
                     self.root.after(0, done)
@@ -3742,6 +3742,14 @@ class App:
         for k, col in (("상재", GOLD), ("육의전", YUK)):
             tk.Radiobutton(kb, text=k, value=k, variable=v_k, bg=BG, fg=col, selectcolor=PANEL, command=kind_changed,
                            activebackground=BG, activeforeground=col, font=F(9, True)).pack(side="left", padx=(0, 6))
+
+        def open_geota():                                  # 브라우저에서 거타 청룡 육의전 매물 보기 → 최저가를 보고 단가에 입력
+            from market import URL
+            import urllib.parse as _up
+            q = re.sub(r"\(?거래불가\)?", "", name).strip()
+            webbrowser.open(URL.format(_up.quote(q)))
+        tk.Button(kb, text="거타에서 보기", command=open_geota, bg=PANEL, fg=YUK, activebackground=BADGE,
+                  activeforeground=YUK, relief="flat", bd=0, font=F(8, True), cursor="hand2", padx=6).pack(side="left", padx=(4, 0))
         tot = tk.Label(w, text="", bg=BG, fg=DIM, font=F(9))
         tot.grid(row=4, column=0, columnspan=3, sticky="w", pady=(4, 0))
 
