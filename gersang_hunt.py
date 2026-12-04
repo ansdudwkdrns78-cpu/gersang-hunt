@@ -3018,6 +3018,11 @@ class App:
                 elif kind == "loot" and i < len(self.sessions):
                     r, line = msg[2], msg[3]
                     name, qty, known = same_item(r[0]), r[1], r[2]
+                    if name.endswith("(거래불가)"):        # 원래부터 거래불가인 아이템(소형분노의정수 등)은 같은 이름 하나로
+                        b = name[:-len("(거래불가)")].strip()
+                        if self.db.items.get(b, {}).get("kind") == "거래불가" or \
+                                self.db.items.get(same_item(b), {}).get("kind") == "거래불가":
+                            name, known = b, True
                     if not known and name not in self.db.items:
                         tag = r[3] if len(r) > 3 else ""
                         if not str(tag).startswith("base="):     # 시세표에 없는 아이템은 넣지 않음
