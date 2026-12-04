@@ -176,7 +176,8 @@ def migrate_old_files():
             pass
 
 DEFAULT_SETTINGS = {
-    "hotkeys": {"client1": "F10", "client2": "F11", "client3": "F12"},   # 클라 1·2·3 보기
+    "hotkeys": {"client1": "F10", "client2": "F11", "client3": "F12",   # 클라 1·2·3 보기
+                "bag_geota": "F1"},                                     # 가방 아이템 → 거타 육의전 보기
     "clients": 3,            # 클라 수 (최대 3)
     "win_pos": {},           # 거상 창 위치 고정 {"0": {"pos": "좌측 위", "mon": 0}}
     "win_lock": True,        # 켜두면 창을 옮겨도 정해진 자리로 되돌림
@@ -1373,8 +1374,9 @@ class App:
                     return "break"
                 for other, k in hk.items():
                     if other != a and k and k == key:
-                        n = other.replace("client", "")
-                        msg.config(text=f"{key} 는 이미 {n}번 클라 단축키예요")
+                        n = {"client1": "1번 클라", "client2": "2번 클라", "client3": "3번 클라",
+                             "bag_geota": "가방 거타 보기"}.get(other, other)
+                        msg.config(text=f"{key} 는 이미 '{n}' 단축키예요")
                         return "break"
             hk[a] = key
             self.settings["hotkeys"] = hk
@@ -1384,8 +1386,9 @@ class App:
             msg.config(text="저장했어요 · 바로 적용됨")
             return "break"
 
-        for r, a in enumerate(("client1", "client2", "client3")):
-            tk.Label(w, text=f"{r + 1}번 클라", bg=BG, fg=TEXT, font=F(9)).grid(row=2 + r, column=0, sticky="w", pady=3)
+        for r, (a, lab) in enumerate((("client1", "1번 클라"), ("client2", "2번 클라"), ("client3", "3번 클라"),
+                                      ("bag_geota", "가방 거타 보기"))):
+            tk.Label(w, text=lab, bg=BG, fg=TEXT, font=F(9)).grid(row=2 + r, column=0, sticky="w", pady=3)
             b = tk.Button(w, text=label(a), width=14, bg=PANEL, fg=TEXT, activebackground=BADGE, activeforeground=TEXT,
                           relief="flat", bd=0, font=F(9, True), cursor="hand2", command=lambda a=a: start(a))
             b.grid(row=2 + r, column=1, sticky="w", padx=(10, 0), pady=3)
@@ -1398,7 +1401,7 @@ class App:
             self.hk.set_bindings(hk)
             state["wait"] = None
             paint()
-            msg.config(text="기본값(F10 / F11 / F12)으로 되돌렸어요")
+            msg.config(text="기본값(F10 / F11 / F12 / 가방 F1)으로 되돌렸어요")
 
         self._btn(w, "기본값", reset, pack=False).grid(row=8, column=0, sticky="w", pady=(8, 0))
         self._btn(w, "닫기", w.destroy, pack=False).grid(row=8, column=1, sticky="e", pady=(8, 0))
@@ -1494,6 +1497,8 @@ class App:
                 a = self.hk_q.get_nowait()
                 if a in ("client1", "client2", "client3"):
                     self.select_client(int(a[-1]) - 1)
+                elif a == "bag_geota":
+                    self.bag_geota()
         except queue.Empty:
             pass
 
@@ -1688,18 +1693,19 @@ class App:
             self._bag_hide()
 
     def bag_price_worker(self):
-        """마우스가 거상 창 안에서 0.3초 멈추면 커서 아래쪽(아이템 설명창)을 읽어 아이템 이름을 찾음.
-        설명창 구조: 아이템 그림 → 그 아래 흰 글씨 아이템 이름 → 능력치 … → 무게"""
+        """가방 아이템에 마우스를 올리면(0.25초 멈춤) 거상 아이템 설명창을 찾아
+        ① 설명창의 아이템 그림을 학습한 그림·거타 그림과 비교 ② 그림 아래 흰 글씨 이름을 읽음
+        → 둘을 합쳐 확실할 때만 커서 옆에 육의전 가격 표시 (틀린 가격을 보여 주지 않게)"""
         import difflib
+        from PIL import Image
         from ocr import WinOcr, norm
+        from icons import find_tooltip_icon
+        from fuse import base_name
         time.sleep(5)
         eng = WinOcr()
-        if not eng.ok:
-            return
         last_pos, still_since, done_at = None, 0.0, None
-        miss_key = None
         while True:
-            time.sleep(0.1)
+            time.sleep(0.08)
             try:
                 if not self.settings.get("bag_price", True):
                     continue
@@ -1711,37 +1717,147 @@ class App:
                     last_pos, still_since = pos, now
                     if done_at and (abs(pos[0] - done_at[0]) > 14 or abs(pos[1] - done_at[1]) > 14):
                         done_at = None
+                        self._bag_cur = None
                         self.root.after(0, self._bag_hide)
                     continue
-                if done_at or now - still_since < 0.3:
+                if done_at or now - still_since < 0.25:
+                    continue
+                if now - still_since > 1.5:              # 1.5초 동안 설명창이 안 보이면 이 자리는 포기
+                    done_at = pos
                     continue
                 fg = foreground_window()
                 exe = (window_exe(fg) or "").lower() if fg else ""
-                want = (self.wins.default_exe or "gersang.exe").lower()
-                if exe != want:
+                if exe != (self.wins.default_exe or "gersang.exe").lower():
                     continue
                 cl = client_rect(fg)
                 if not cl:
                     continue
-                x0 = max(cl[0], pos[0] - 260)
-                x1 = min(cl[0] + cl[2], pos[0] + 260)
-                y0 = max(cl[1], pos[1] + 8)
-                y1 = min(cl[1] + cl[3], pos[1] + 230)
-                if x1 - x0 < 80 or y1 - y0 < 40:
+                x0, x1 = max(cl[0], pos[0] - 320), min(cl[0] + cl[2], pos[0] + 340)
+                y0, y1 = max(cl[1], pos[1] - 60), min(cl[1] + cl[3], pos[1] + 300)
+                if x1 - x0 < 120 or y1 - y0 < 120:
                     continue
-                lines = eng.read((x0, y0, x1 - x0, y1 - y0), scale=3, bright=200, hwnd=fg) or []
-                name = self._bag_match(lines, difflib, norm)
+                from detect import grab_window
+                buf = grab_window(fg, x0, y0, x1 - x0, y1 - y0)
+                if not buf:
+                    continue
+                img = Image.frombuffer("RGBA", (x1 - x0, y1 - y0), buf, "raw", "BGRA", 0, 1).convert("RGB")
+                fr = find_tooltip_icon(img)
+                if not fr:
+                    continue                             # 아직 설명창이 안 떴음 → 조금 뒤 다시
+                fx, fy, fs = fr
+                L = round(fs * 63 / 56)                  # 테두리 바깥 크기
+                bx, by = fx - (L - fs) // 2, fy - (L - fs) // 2
+                # ① 그림: 설명창 그림은 테두리 안에서 약 3/4 크기 (뒤가 반투명이라 가방 칸이 비침)
+                img_name, img_diff, img_gap, img_alts = None, 999, 0, []
+                idb = getattr(self, "icon_db", None)
+                if idb:
+                    best = None
+                    for k in (0.72, 0.75, 0.79):
+                        sz = round(L * k)
+                        r = idb.match_at(img, bx + (L - sz) // 2, by + (L - sz) // 2, sz)
+                        if r[0] and (best is None or r[1] < best[1]):
+                            best = r
+                    if best:
+                        img_name, img_diff, img_gap, img_alts = best
+                img_ok = bool(img_name) and img_diff <= 70 and img_gap >= 10
+                # ② 글자: 그림 칸 바로 아래 흰 글씨 이름
+                txt_name, exact = None, False
+                if eng.ok:
+                    tx0 = x0 + max(0, bx - 90)
+                    ty0 = y0 + by + L + 2
+                    tw = min(L + 180, x1 - tx0)
+                    th = min(70, y1 - ty0)
+                    if tw > 40 and th > 15:
+                        lines = eng.read((tx0, ty0, tw, th), scale=3, bright=200, hwnd=fg) or []
+                        txt_name = self._bag_match(lines, difflib, norm)
+                        exact = bool(txt_name) and any(norm(ln) == norm(txt_name) for ln in lines)
+                # ③ 합치기
+                name = None
+                if txt_name and img_name and (base_name(txt_name) in {base_name(x) for x in (img_alts or [img_name])}):
+                    name = txt_name                      # 둘이 같은 아이템 → 확정 (글자 이름 사용: 거래불가 등 구분)
+                elif txt_name and exact and not img_ok:
+                    name = txt_name                      # 글자가 정확히 읽힘 + 그림은 확실하지 않음
+                elif img_ok and not txt_name:
+                    name = img_name                      # 글자를 못 읽음 + 그림은 확실
+                elif txt_name and img_ok:                # 둘이 다름 → 정확한 글자 > 아주 확실한 그림 > 표시 안 함
+                    name = txt_name if exact else (img_name if img_diff <= 55 and img_gap >= 20 else None)
+                elif txt_name:
+                    name = txt_name if exact else None
                 done_at = pos
                 if not name:
                     continue
+                name = same_item(name)
+                self._bag_cur = (name, time.monotonic())
                 self.root.after(0, lambda n=name, p=pos: self._bag_show(n, p))
-                if self.db.kind(name) == "육의전" or name not in self.yuk_live:
-                    live = self.yuk_live.get(name)
-                    if not live or live[1] != time.strftime("%H:%M"):
-                        threading.Thread(target=self._bag_fetch, args=(name, pos), daemon=True).start()
             except Exception as ex:
                 print("bag price:", ex)
                 time.sleep(1)
+
+    def set_yuk_price(self, name, price):
+        """육의전 가격 저장 (거타에서 복사한 값 등) → 시세표·전리품 목록·가방 툴팁에 바로 적용"""
+        if not name or not price:
+            return
+        self.db.set_price(name, int(price), "육의전")
+        self.settings.setdefault("yuk_time", {})[name] = time.strftime("%m/%d %H:%M")
+        self.save_settings()
+        self.yuk_live[name] = (int(price), time.strftime("%H:%M"))
+        self._prices_changed()
+
+    def clip_price(self, t):
+        """복사한 글자에서 가격 찾기: 숫자만 복사 → 그 숫자 / 거타 페이지 전체 복사 → 매물 가격('400,000냥') 중 최저가"""
+        t = (t or "").strip()
+        if not t or len(t) > 200000:
+            return None
+        one = re.fullmatch(r"[^\d]{0,6}(\d[\d,]*)\s*(원|냥)?\s*", t)
+        if one:
+            v = int(one.group(1).replace(",", ""))
+            return v if v > 0 else None
+        vals = [int(x.replace(",", "")) for x in re.findall(r"(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d{3,})냥", t)]
+        vals = [v for v in vals if v >= 100]
+        return min(vals) if vals else None
+
+    def open_geota_for(self, name, on_price=None):
+        """거타 청룡 육의전 매물 페이지를 열고, 5분 동안 복사(Ctrl+C)한 내용에서 가격을 찾으면 저장"""
+        from market import URL
+        import urllib.parse as _up
+        q = re.sub(r"\(?거래불가\)?", "", name).strip()
+        webbrowser.open(URL.format(_up.quote(q)))
+
+        def clip():
+            try:
+                return self.root.clipboard_get()
+            except Exception:
+                return ""
+        tok = object()
+        self._clip_tok = tok
+        until = time.monotonic() + 300
+
+        def watch(base):
+            if getattr(self, "_clip_tok", None) is not tok or time.monotonic() > until:
+                return
+            t = clip()
+            if t != base:
+                pr = self.clip_price(t)
+                if pr:
+                    self.set_yuk_price(name, pr)
+                    self.notice(f"{name} 육의전 {pr:,}원 저장 (거타에서 복사)", ms=6000)
+                    if on_price:
+                        on_price(pr)
+                    return
+                base = t
+            self.root.after(600, lambda: watch(base))
+        watch(clip())
+        self.notice(f"{name}: 거타에서 최저가를 드래그해 Ctrl+C (또는 Ctrl+A → Ctrl+C) 하면 자동 저장", ms=10000)
+
+    def bag_geota(self):
+        """단축키(기본 F1): 지금 가방에서 마우스를 올린 아이템의 거타 육의전 페이지 열기"""
+        cur = getattr(self, "_bag_cur", None)
+        if not cur or time.monotonic() - cur[1] > 20:
+            self.notice("가방 아이템에 마우스를 올려 가격 창이 뜬 상태에서 눌러 주세요", ms=4000)
+            return
+        name = cur[0]
+        pos = cursor_pos()
+        self.open_geota_for(name, on_price=lambda pr: pos and self._bag_show(name, pos, refresh=True))
 
     def _bag_match(self, lines, difflib, norm):
         """읽은 줄 중 시세표 아이템 이름과 맞는 첫 줄 (능력치·무게 줄은 건너뜀)"""
@@ -1792,21 +1908,25 @@ class App:
             w._s = tk.Label(inner, bg="#1b1d23", fg=GOLD, font=F(8))
             w._s.pack(anchor="w")
         w._name = name
-        live = self.yuk_live.get(name)
+        it = self.db.items.get(name, {})
         sang = self.db.sang_price(name)
-        fail = getattr(self, "yuk_fail", None)
+        when = (self.settings.get("yuk_time") or {}).get(name)
+        key = (self.settings.get("hotkeys") or {}).get("bag_geota") or "F1"
         w._t.config(text=name)
-        if live and live[0]:
-            w._p.config(text=f"육의전 {fmt_money_short(live[0])}  ({live[1]})", fg=YUK)
-        elif live:
-            w._p.config(text="육의전 매물 없음", fg=SUB)
-        elif fail:                                  # 거타 조회가 안 될 때: 시세표에 있는 육의전 가격을 대신
-            tp = self.db.price(name) if self.db.kind(name) == "육의전" else 0
-            w._p.config(text=(f"육의전 {fmt_money_short(tp)} (시세표 · 실시간 조회 안 됨)" if tp
-                              else "육의전 실시간 조회 안 됨"), fg=(YUK if tp else NOPRICE))
+        if it.get("kind") == "육의전" and it.get("price"):
+            old = True
+            try:                                         # 하루 넘은 가격은 흐리게
+                import datetime as _dt
+                tt = _dt.datetime.strptime(f"{_dt.date.today().year}/{when}", "%Y/%m/%d %H:%M") if when else None
+                old = not tt or (_dt.datetime.now() - tt).total_seconds() > 86400
+            except Exception:
+                pass
+            w._p.config(text=f"육의전 {it['price']:,}원" + (f"  ({when})" if when else "  (기본 시세표)"),
+                        fg=(SUB if old else YUK))
+            w._s.config(text=(f"상재 {fmt_money_short(sang)} · " if sang else "") + f"{key} = 거타에서 새 가격 보기")
         else:
-            w._p.config(text="육의전 조회 중…", fg=SUB)
-        w._s.config(text=f"상재 {fmt_money_short(sang)}" if sang else "상재가 없음")
+            w._p.config(text="육의전 가격 없음", fg=SUB)
+            w._s.config(text=(f"상재 {fmt_money_short(sang)} · " if sang else "") + f"{key} = 거타에서 보기")
         w.update_idletasks()
         x, y = pos[0] + 22, pos[1] - w.winfo_reqheight() - 8     # 커서 오른쪽 위 (설명창을 가리지 않게)
         x, y = self._clamp_pos(x, y, w.winfo_reqwidth(), w.winfo_reqheight(), pos[0], pos[1])
@@ -3836,6 +3956,9 @@ class App:
                 kind = "상재x1.3" if self.db.sang_price(name) else "직접입력"
             if p != old.get("price") or kind != old.get("kind"):
                 self.db.set_price(name, p, kind)      # 직접 고친 단가 → 업데이트로 덮어쓰지 않음
+                if kind == "육의전":                    # 가방 가격 창에 '언제 넣은 가격인지' 표시용
+                    self.settings.setdefault("yuk_time", {})[name] = time.strftime("%m/%d %H:%M")
+                    self.save_settings()
             if not party:
                 s.add_loot(name, q - s.loot.get(name, 0))
             self._chip_sig = None

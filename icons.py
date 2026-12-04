@@ -419,3 +419,50 @@ class SlotTracker:
             add = add[:add.index(None)]
         self.seen = (self.seen + add)[-12:]
         return add
+
+
+def find_tooltip_icon(img):
+    """거상 아이템 설명창(가방에서 마우스를 올리면 뜨는 창)의 아이템 그림 칸 찾기 → (x, y, 크기) 또는 None.
+    설명창의 그림 칸은 회색(약 132) 두 줄짜리 정사각형 테두리 (1024x768 기준 바깥 63px)"""
+    import numpy as np
+    a = np.asarray(img.convert("RGB"), dtype=np.int16)
+    H, W = a.shape[:2]
+    mx, mn = a.max(axis=2), a.min(axis=2)
+    g = (abs(a[..., 0] - 132) < 16) & (mx - mn < 8)
+    best = None
+    for y in range(0, H - 50):
+        row = g[y]
+        if row.sum() < 45:
+            continue
+        x = 0
+        while x < W:
+            if not row[x]:
+                x += 1
+                continue
+            x0 = x
+            while x < W and row[x]:
+                x += 1
+            L = x - x0
+            if 50 <= L <= 80 and y + L + 2 < H:
+                x1 = x0 + L - 1 + 1                     # 오른쪽 테두리는 줄 끝 바로 옆일 수 있음
+                cols = []
+                for cx in (x0, x0 + 1):
+                    cols.append(g[y:y + L, cx].mean())
+                left = max(cols)
+                right = max(g[y:y + L, min(W - 1, xx)].mean() for xx in (x0 + L - 2, x0 + L - 1, x0 + L))
+                bottom = max(g[min(H - 1, yy), x0 + 3:x0 + L - 3].mean() for yy in range(y + L - 3, min(H, y + L + 3)))
+                inner = a[y + 4:y + L - 4, x0 + 4:x0 + L - 4]
+                dark = (inner.sum(axis=2) < 150).mean() if inner.size else 0
+                score = left + right + bottom
+                # 아랫변은 아이템 그림이 덮는 경우가 있어 확인하지 않음 (윗변 + 양옆 세로줄로 판단)
+                if left > 0.6 and right > 0.6 and dark > 0.2:
+                    if best is None or score > best[0]:
+                        best = (score, x0, y, L)
+        if best:
+            break
+    if not best:
+        return None
+    _, x0, y, L = best
+    size = round(L * 56 / 63)
+    off = (L - size) // 2
+    return (x0 + off, y + off, size)
