@@ -5,6 +5,7 @@
 아이템 그림 = 거타 그림 저장소(geota.s3…/item/<이름>.jpg|png)의 56x56 그림 (검은 바탕)."""
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -138,6 +139,7 @@ class IconDB:
         self.lock = threading.Lock()
         self.missing = set()
         self.progress = (0, 0)
+        self.use_learned = True
 
     def _path(self, name):
         safe = "".join(c if c not in '\\/:*?"<>|' else "_" for c in name)
@@ -235,7 +237,42 @@ class IconDB:
 
     def _best_path(self, n):
         lp = self._lpath(n)
-        return lp if os.path.exists(lp) else self._path(n)
+        return lp if (self.use_learned and os.path.exists(lp)) else self._path(n)
+
+    def validate_learned(self, names, log=None):
+        """배운 그림 점검: 배운 그림을 거타 그림 전체와 비교해서, 다른 아이템 그림과 확실히 같으면 잘못 배운 것 → 지움.
+        (예: 혈응조도 칸을 '연못거북의 등껍질'로 배운 경우) → 지운 이름 목록"""
+        from PIL import Image
+        lf = self.folder + "_learned"
+        if not os.path.isdir(lf):
+            return []
+        g = IconDB(self.folder)
+        g.use_learned = False
+        if not g.load(names):
+            return []
+        bad = []
+        for f in os.listdir(lf):
+            if not f.endswith(".png"):
+                continue
+            name = f[:-4]
+            try:
+                im = Image.open(os.path.join(lf, f)).convert("RGB").resize((ICON, ICON))
+                pad = Image.new("RGB", (ICON + 16, ICON + 16))
+                pad.paste(im, (8, 8))
+                best, diff, gap, alts = g.match_at(pad, 8, 8, ICON)
+            except Exception:
+                continue
+            same = {re.sub(r"\(거래불가\)", "", a).replace(" ", "") for a in (alts or [best or ""])}
+            mine = re.sub(r"\(거래불가\)", "", name).replace(" ", "")
+            if best and mine not in same and diff <= 65 and gap >= 7:
+                try:
+                    os.remove(os.path.join(lf, f))
+                    bad.append((name, best))
+                except OSError:
+                    pass
+        if log and bad:
+            log("잘못 배운 그림 지움: " + ", ".join(f"{a}(실제는 {b})" for a, b in bad))
+        return bad
 
     def _add(self, n):
         t = _tpl(self._best_path(n))
@@ -272,7 +309,7 @@ class IconDB:
                 self._arr = (names, np.stack([self.templates[n] for n in names]) if names else None)
             return self._arr
 
-    def match_at(self, img, x, y, sz, top=80):
+    def match_at(self, img, x, y, sz, top=60):
         """칸 위치(x, y, 크기)의 그림을 모든 아이템 그림과 비교 → (이름, 차이, 2등과의 차이, 그림이 같은 이름들).
         28칸 크기로 줄인 뒤 ±4칸씩 옮겨 가며 가장 잘 맞는 위치에서 비교 (그림이 칸 가운데에서 벗어나도 찾음).
         칸 안의 어두운 바닥은 검은색으로 보고 비교 (거타 그림도 배경이 검은색)"""
@@ -327,7 +364,8 @@ class IconDB:
                     np.minimum(best, v, out=best)
             return best
 
-        coarse = quick([c], [(dy, dx) for dy in range(-R, R + 1, 2) for dx in range(-R, R + 1, 2)])
+        # 1차 후보: 같은 비교 방식(전체+물체 부분)으로 2칸 간격 위치만 → 어두운 칸에서 정답이 1차에서 빠지는 일 방지
+        coarse = diff([c], None, [(dy, dx) for dy in range(-R, R + 1, 2) for dx in range(-R, R + 1, 2)])
         idx = np.argsort(coarse)[:top]
         cs = [c, prep(ph, 0), prep(0, ph), prep(ph, ph)]
         fine = diff(cs, idx, [(dy, dx) for dy in range(-R, R + 1) for dx in range(-R, R + 1)])

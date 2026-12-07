@@ -2766,6 +2766,8 @@ class App:
                                 self.ocr_debug(i, f"  [글자] {ln}  → {why}")
                             if r:
                                 self._fuse_emit(i, fz.add_text(now, r[0], text_conf(why), ln), xdedup, dbg)
+                            elif "획득" in ln:
+                                fz.note_unparsed(now)
                         new = []
                         self._loot_image_step(i, lc, img_trackers, xdedup, dbg, lines, parser, fz)
                         self._fuse_emit(i, fz.flush(time.monotonic()), xdedup, dbg)
@@ -2902,6 +2904,10 @@ class App:
         shutil.rmtree(os.path.join(DATA, "icons"), ignore_errors=True)   # 옛 그림 폴더 (투명 처리 전)
         idb = IconDB(os.path.join(DATA, "icons2"), urls)
         names = list(self.db.items)
+        try:                                              # 잘못 배운 그림(다른 아이템 칸을 배운 것) 먼저 지움
+            idb.validate_learned(names, log=lambda m: self.ocr_debug(0, "  [그림 점검] " + m))
+        except Exception:
+            pass
         n0 = idb.load(names)
         self.icon_db = idb
         # 먼저 받을 것: 지금 전리품·최근 획득·육의전 아이템 → 그다음 나머지

@@ -13,6 +13,21 @@ def norm(s):
     return _SPACE.sub("", s or "")
 
 
+def jamo(s):
+    """한글을 자모로 풀기 (결/혈, 음/응처럼 받침·초성 하나만 잘못 읽은 걸 가깝게 보려고)"""
+    out = []
+    for ch in s or "":
+        c = ord(ch) - 0xAC00
+        if 0 <= c < 11172:
+            out.append(chr(0x1100 + c // 588))
+            out.append(chr(0x1161 + (c % 588) // 28))
+            if c % 28:
+                out.append(chr(0x11A7 + c % 28))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def sim(a, b):
     if a == b:
         return 1.0
@@ -165,6 +180,10 @@ class LineTracker:
             return []
         links = self._carry(cur, ckeys) if self.prev else [None] * len(cur)
         counted, seen, out = [], [], []
+        # 한 번만 보이고 다음 화면에서 사라진 획득 줄 (인식이 느려서 두 번째를 못 본 경우) → 아이템 이름이 확실하면 셈
+        for j in range(len(self.prev)):
+            if j not in links and not self.counted[j] and self.pkeys[j]:
+                out.append(self.prev[j])
         for line, j in zip(cur, links):
             c = self.counted[j] if j is not None else False
             n = (self.seen[j] + 1) if j is not None else 1
@@ -232,11 +251,31 @@ class LootParser:
         close = difflib.get_close_matches(raw, names, n=1, cutoff=0.6)
         if close and not no_trade:
             return (mp[close[0]], qty, True), f"[{raw}] 비슷한 이름 → {mp[close[0]]} (유사도 {sim(raw, close[0]):.2f})"
+        jm = self._jamo_match(raw) if not no_trade else None
+        if jm:
+            return (mp[jm[0]], qty, True), f"[{raw}] 비슷한 이름 → {mp[jm[0]]} (자모 유사도 {jm[1]:.2f})"
         if broken and len(HANGUL.findall(raw)) < 3:
             return None, f"이름이 깨져서 판단 보류 '{raw}'"
         hangul_ratio = len(HANGUL.findall(raw)) / max(1, len(raw))
         # 시세표(거니버스·거타 아이템 목록)에 없는 이름 = 없는 아이템(글자 인식 오류) → 넣지 않음
         return None, f"[{raw}] 시세표에 없는 아이템이라 무시 (글자 인식 오류로 보임)"
+
+    def _jamo_match(self, raw, cutoff=0.78, margin=0.05):
+        """자모 단위로 가장 비슷한 이름 (예: 결음조도 → 혈응조도 0.80, 수정구을 → 수정구슬 0.90).
+        1등이 cutoff 이상이고 2등보다 margin 이상 높을 때만 → (이름, 유사도)"""
+        mp, names = self._names()
+        if not hasattr(self, "_jamo") or self._jamo[0] != self._cache_key:
+            self._jamo = (self._cache_key, {n: jamo(n) for n in names})
+        jr = jamo(norm(raw))
+        if len(jr) < 4:
+            return None
+        sc = sorted(((difflib.SequenceMatcher(None, jr, jn).ratio(), n) for n, jn in self._jamo[1].items()
+                     if abs(len(n) - len(raw)) <= 2), reverse=True)[:2]
+        if not sc or sc[0][0] < cutoff:
+            return None
+        if len(sc) > 1 and sc[0][0] - sc[1][0] < margin:
+            return None
+        return sc[0][1], sc[0][0]
 
     def _names(self):
         key = len(self.db.items)
@@ -285,6 +324,9 @@ class LootParser:
         if close:
             r = sim(chunk, close[0])
             return (mp[close[0]], qty, True), f"비슷한 이름 '{chunk}' → {mp[close[0]]} (유사도 {r:.2f})"
+        jm = self._jamo_match(chunk)
+        if jm:
+            return (mp[jm[0]], qty, True), f"비슷한 이름 '{chunk}' → {mp[jm[0]]} (자모 유사도 {jm[1]:.2f})"
         best = difflib.get_close_matches(chunk, names, n=1, cutoff=0.0)
         hint = f", 가장 비슷한 이름 {mp[best[0]]} ({sim(chunk, best[0]):.2f})" if best else ""
         # 3) 시세표에 없는 이름은 넣지 않음 (없는 아이템)

@@ -41,6 +41,10 @@ class LootFuser:
         self.ev.append(e)
         return self._pair_same(e)
 
+    def note_unparsed(self, t):
+        """획득 문구인데 아이템 이름을 못 읽은 줄 → 그 무렵엔 그림을 배우지 않음"""
+        self.unparsed = [u for u in getattr(self, "unparsed", []) if t - u <= 10] + [t]
+
     def set_frame(self, t, slots):
         self.frame = (t, slots)
         self.frames = [f for f in getattr(self, "frames", []) if t - f[0] <= 6] + [(t, slots)]
@@ -78,8 +82,7 @@ class LootFuser:
         # 이름이 다름: 그림이 확실하면 그림, 아니면 확실한 글자
         if img["diff"] <= self.IMG_SURE or txt["conf"] < 0.9:
             return (img["name"], f"그림 (글자는 {txt['name']})", None)
-        learn = (txt["name"], img["crop"]) if txt["conf"] >= 1.0 and img.get("crop") is not None else None
-        return (txt["name"], f"글자 (그림은 {img['name']})", learn)
+        return (txt["name"], f"글자 (그림은 {img['name']})", None)   # 이름이 다를 땐 배우지 않음 (잘못 배울 위험)
 
     def flush(self, t, force=False):
         out = []
@@ -104,15 +107,15 @@ class LootFuser:
                 grp = [x for x in self.ev if x["src"] == "txt" and abs(x["t"] - e["t"]) <= 1.5
                        and (x is e or (x["done"] and x.get("solo")) or not x["done"])]
                 grp.sort(key=lambda x: (x["t"], x.get("seq", 0)))
-                if e["conf"] >= 1.0 and e in grp:
-                    # 글자 시각 근처 화면 중, 모르는 칸 수 = 같은 때 글자로만 센 수 인 화면 → 순서대로 짝
+                unparsed = [u for u in getattr(self, "unparsed", []) if abs(u - e["t"]) <= 3]
+                if e["conf"] >= 1.0 and grp == [e] and not unparsed:
+                    # 그 무렵 획득 문구가 딱 이것 하나(못 읽은 획득 문구도 없음)이고, 화면의 칸도 딱 하나(모르는 칸)일 때만 배움
+                    # (전에는 다른 아이템 칸을 이 아이템으로 잘못 배운 적이 있음: 혈응조도 칸 → 연못거북의 등껍질)
                     for ft, slots in sorted(getattr(self, "frames", []), key=lambda f: abs(f[0] - e["t"])):
                         if abs(ft - e["t"]) > 3:
                             break
-                        unknown = [c for n, c in slots if n is None and c is not None]
-                        if unknown and len(unknown) == len(grp):
-                            # (거래불가)는 그림이 기본 아이템과 같아서 기본 이름으로 배움
-                            learn = (e["name"].replace("(거래불가)", "").strip(), unknown[grp.index(e)])
+                        if len(slots) == 1 and slots[0][0] is None and slots[0][1] is not None:
+                            learn = (e["name"].replace("(거래불가)", "").strip(), slots[0][1])
                             break
                 out.append((e["name"], "글자", learn))
         self.ev = [e for e in self.ev if t - e["t"] < 30 and (not e["done"] or (e.get("solo") and t - e["t"] <= self.window))]
