@@ -449,6 +449,7 @@ class App:
         self.root.bind("<Configure>", self._remember_geom, add="+")   # 옮기거나 크기 바꿀 때마다 위치 기억
         threading.Thread(target=self.yuk_live_worker, daemon=True).start()   # 육의전 가격 실시간 반영
         threading.Thread(target=self.bag_price_worker, daemon=True).start()  # 가방 아이템 시세 말풍선
+        threading.Thread(target=self.cloud_worker, daemon=True).start()      # 계정: 켤 때 가져오기 + 3분마다 올리기
         threading.Thread(target=self.icon_worker, daemon=True).start()       # 전리품 그림 인식용 아이템 그림
         self.root.after(500, self.fix_item_table)
         self.root.after(15000, self.maybe_sync_geota)         # 거타 도감에서 전체 드랍 아이템·상점가 받기 (7일마다)
@@ -898,6 +899,7 @@ class App:
         m.add_command(label="프로그램 데이터 폴더 열기", command=lambda: self._open(DATA))
         m.add_command(label="사냥 기록 파일 열기 (저장·초기화 기록)", command=lambda: self._open(P_LOG) if os.path.exists(P_LOG)
                       else self.notice("아직 저장한 사냥 기록이 없어요", ms=4000))
+        m.add_command(label="계정 (로그인 · 기록 가져오기)…", command=self.open_account)
         m.add_command(label="다른 폴더의 기록 가져오기 (예전 달력 등)…", command=self.import_old_data)
         m.add_command(label="사냥 리포트 폴더 열기", command=lambda: (os.makedirs(os.path.join(DATA, "리포트"), exist_ok=True),
                                                                    self._open(os.path.join(DATA, "리포트"))))
@@ -1272,6 +1274,168 @@ class App:
             "· 창 아무 곳이나 끌어서 이동, 창 가장자리를 끌어서 크기 조절, 우클릭 메뉴\n"
             "· 단축키 변경: 설정 → 단축키 설정 (클라마다 원하는 키 지정)\n"
             "· 단가: prices.csv (메뉴 → 시세표 다시 읽기)"), parent=self.root)
+
+    # ------------------------------------------------------------ 계정 (다른 PC와 기록 함께 쓰기)
+    def _cloud(self):
+        import cloud
+        return cloud.Cloud(self.settings.setdefault("cloud", {}))
+
+    def _cloud_apply(self, data, why=""):
+        """서버 기록을 합친 뒤 화면 다시 읽기 → 요약 문구"""
+        import cloud
+        got = cloud.merge_into(DATA, self.settings, self.db, data)
+        self.ledger = DailyLedger(P_DAILY)
+        self.save_settings()
+        self._prices_changed()
+        parts = [f"달력 {got['days']}일", f"사냥 기록 {got['logs']}줄", f"시세 {got['prices']}개", f"배운 그림 {got['icons']}개"]
+        return f"{why}계정 기록을 합쳤어요 · " + ", ".join(parts)
+
+    def cloud_push(self, wait=False):
+        """이 PC 기록을 계정에 올림 (로그인 상태일 때만)"""
+        import cloud
+        c = self._cloud()
+        if not (cloud.configured(c.cfg) and c.logged_in):
+            return
+
+        def work():
+            try:
+                c.push(cloud.pack(DATA, self.settings, self.db))
+                self.settings["cloud"]["last_push"] = time.strftime("%m/%d %H:%M")
+            except Exception as ex:
+                self.settings["cloud"]["last_error"] = str(ex)
+        if wait:
+            t = threading.Thread(target=work, daemon=True)
+            t.start()
+            t.join(8)
+        else:
+            threading.Thread(target=work, daemon=True).start()
+
+    def cloud_worker(self):
+        """켤 때: 계정 기록 가져와 합치기(다른 PC에서 쓰는 중이면 알림) → 이후 3분마다 올리기"""
+        import cloud
+        time.sleep(6)
+        c = self._cloud()
+        if cloud.configured(c.cfg) and c.logged_in:
+            try:
+                data, dev, ts = c.fetch()
+                if dev and dev != cloud.DEVICE and time.time() - ts < 240:
+                    self.root.after(0, lambda: self.notice(
+                        f"다른 PC({dev})에서 프로그램을 쓰는 중일 수 있어요 — 동시에 쓰면 기록이 어긋날 수 있어요", ms=12000))
+                if data:
+                    self.root.after(0, lambda: self.notice(self._cloud_apply(data, "켤 때 "), ms=8000))
+            except Exception as ex:
+                err = str(ex)
+                self.root.after(0, lambda: self.notice(f"계정 기록을 못 가져왔어요: {err}", ms=8000))
+        while True:
+            time.sleep(180)
+            try:
+                self.cloud_push()
+            except Exception:
+                pass
+
+    def open_account(self):
+        """계정 창: 가입 / 로그인 / 기록 가져오기 / 올리기 / 로그아웃"""
+        import cloud
+        if getattr(self, "acc_win", None) and self.acc_win.winfo_exists():
+            self.acc_win.lift()
+            return
+        w = tk.Toplevel(self.root)
+        w.title("계정")
+        w.configure(bg=BG, padx=16, pady=12)
+        w.attributes("-topmost", True)
+        w.resizable(False, False)
+        w.geometry(f"+{self.root.winfo_x()}+{self.root.winfo_y() + self.root.winfo_height() + 4}")
+        self.acc_win = w
+        body = tk.Frame(w, bg=BG)
+        body.pack(fill="both")
+        msg = tk.Label(w, text="", bg=BG, fg=GOLD, font=F(8), justify="left", wraplength=330)
+        msg.pack(anchor="w", pady=(8, 0))
+        c = self._cloud()
+
+        def run(fn, done_text=None, after=None):
+            msg.config(text="처리 중…", fg=SUB)
+
+            def work():
+                try:
+                    r = fn()
+                    self.save_settings()
+                    def ui():
+                        draw()
+                        if after:
+                            after(r)
+                        else:
+                            msg.config(text=done_text or r or "완료", fg=GOLD)
+                    self.root.after(0, ui)
+                except Exception as ex:
+                    e = str(ex)
+                    self.root.after(0, lambda: msg.config(text=e, fg=RED))
+            threading.Thread(target=work, daemon=True).start()
+
+        def draw():
+            for ch in body.winfo_children():
+                ch.destroy()
+            if not cloud.configured(c.cfg):
+                tk.Label(body, text="계정 서버가 아직 준비되지 않았어요.\n다음 업데이트에서 사용할 수 있어요.",
+                         bg=BG, fg=SUB, font=F(9), justify="left").pack(anchor="w")
+                return
+            if not c.logged_in:
+                tk.Label(body, text="계정에 로그인하면 다른 컴퓨터에서도 달력·사냥 기록·시세·배운 그림을 함께 써요",
+                         bg=BG, fg=SUB, font=F(8), wraplength=330, justify="left").pack(anchor="w", pady=(0, 8))
+                tk.Label(body, text="이메일", bg=BG, fg=TEXT, font=F(9)).pack(anchor="w")
+                e1 = tk.Entry(body, width=32, bg=PANEL, fg=TEXT, insertbackground=TEXT, relief="flat", font=F(10))
+                e1.pack(anchor="w", pady=(0, 6), ipady=3)
+                e1.insert(0, c.email)
+                tk.Label(body, text="비밀번호 (6자 이상)", bg=BG, fg=TEXT, font=F(9)).pack(anchor="w")
+                e2 = tk.Entry(body, width=32, show="•", bg=PANEL, fg=TEXT, insertbackground=TEXT, relief="flat", font=F(10))
+                e2.pack(anchor="w", pady=(0, 8), ipady=3)
+                row = tk.Frame(body, bg=BG)
+                row.pack(anchor="w")
+
+                def do_login(signup=False):
+                    em, pw = e1.get().strip(), e2.get()
+                    r = c.signup(em, pw) if signup else c.login(em, pw)
+                    data = c.fetch()[0] if c.logged_in else None   # 네트워크는 여기서 (창이 멈추지 않게)
+                    return (r, data)
+
+                def after_login(res):
+                    r, data = res
+                    if not c.logged_in:
+                        msg.config(text=r, fg=GOLD)
+                        return
+                    txt = self._cloud_apply(data) if data else "계정에 아직 기록이 없어요 — 이 PC 기록을 올릴게요"
+                    self.cloud_push()
+                    msg.config(text=txt, fg=GOLD)
+                self._btn(row, "로그인", lambda: run(do_login, after=after_login), pack=False).pack(side="left", padx=(0, 6))
+                self._btn(row, "가입", lambda: run(lambda: do_login(True), after=after_login), pack=False).pack(side="left")
+                e2.bind("<Return>", lambda e: run(do_login, after=after_login))
+                return
+            tk.Label(body, text=f"로그인: {c.email}", bg=BG, fg=TEXT, font=F(10, True)).pack(anchor="w")
+            info = c.cfg.get("last_push")
+            tk.Label(body, text=(f"마지막으로 올림: {info} · 3분마다·끌 때 자동으로 올려요" if info else
+                                 "3분마다·끌 때 이 PC 기록을 자동으로 올려요"),
+                     bg=BG, fg=SUB, font=F(8)).pack(anchor="w", pady=(2, 8))
+            row = tk.Frame(body, bg=BG)
+            row.pack(anchor="w")
+
+            def pull():
+                return c.fetch()[0]
+
+            def pulled(data):
+                msg.config(text=self._cloud_apply(data) if data else "계정에 아직 기록이 없어요", fg=GOLD)
+
+            def push():
+                c.push(cloud.pack(DATA, self.settings, self.db))
+                c.cfg["last_push"] = time.strftime("%m/%d %H:%M")
+                return "이 PC 기록을 계정에 올렸어요"
+            self._btn(row, "기록 가져오기", lambda: run(pull, after=pulled), pack=False).pack(side="left", padx=(0, 6))
+            self._btn(row, "지금 올리기", lambda: run(push), pack=False).pack(side="left", padx=(0, 6))
+            self._btn(row, "로그아웃", lambda: (c.logout(), self.save_settings(), msg.config(text="로그아웃했어요", fg=SUB), draw()),
+                      pack=False).pack(side="left")
+            tk.Label(body, text="가져오기는 '합치기'예요: 달력은 날짜별(같은 날은 금액이 큰 쪽), 사냥 기록은 없는 줄만 추가해서\n"
+                                "이 PC 기록이 지워지지 않아요. 두 PC에서 동시에 켜는 것만 피해 주세요.",
+                     bg=BG, fg=DIM, font=F(8), justify="left").pack(anchor="w", pady=(8, 0))
+        draw()
+        self._btn(w, "닫기", w.destroy, pack=False).pack(anchor="e", pady=(8, 0))
 
     def import_old_data(self):
         """휴지통에서 되살린 예전 프로그램 폴더 등에서 달력·사냥 기록·배운 그림을 가져와 합침"""
@@ -4246,6 +4410,7 @@ class App:
                 pass
         self.autosave(reschedule=False)
         self.save_settings()
+        self.cloud_push(wait=True)                       # 끄기 전에 계정에 마지막으로 올림 (최대 몇 초)
         if self.pending_update and os.path.exists(self.pending_update):
             try:
                 updater.apply_and_restart(self.pending_update, restart=False)   # 끄는 김에 교체만
