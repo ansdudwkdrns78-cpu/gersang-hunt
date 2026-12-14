@@ -507,7 +507,7 @@ class App:
     def _build(self):
         """골드 프리미엄 배치 (시안 3번 그대로)
         둥근 창 · 한 가지 바탕색 · 금빛 테두리/구분선 · 버튼은 글자만
-        ┌ 클라 · 거상 위치 고정 · 달력 · 사냥터 · 리포트          투명도 · 맨 위 ┐
+        ┌ 클라 · 거상 위치 고정 · 단축키 설정 · 달력 · 사냥터 · 리포트   계정 · 투명도 · 맨 위 ┐
         │ 사냥 경과 시간        누적 수익(정가운데, 크게)        완료 전투 · 평균 │
         │ 파티 묶음                 획득 전리품                      9종 · 17개 │
         │ (장부형 2열)                                                          │
@@ -525,15 +525,16 @@ class App:
         topbar.grid(row=0, column=0, sticky="ew")
         self.bt_clients = self._tbtn(topbar, f"클라 {len(self.sessions)}", lambda: self.open_clients_menu(self.bt_clients))
         self._tbtn(topbar, "거상 위치 고정", self.open_pos_window)
+        self._tbtn(topbar, "단축키 설정", self.open_hotkey_settings)
         self._tbtn(topbar, "▦ 달력", self.open_calendar)
         self.bt_place = self._tbtn(topbar, "", lambda: self.open_place_menu(self.bt_place))
         self._paint_place_btn()
         self._tbtn(topbar, "리포트", self.save_report)
-        self.bt_bag = self._tbtn(topbar, "", self.toggle_bag_price)
-        self._paint_bag_btn()
         self.bt_top = self._tbtn(topbar, "", self.set_topmost, side="right")
         self._paint_top_btn()
         self.bt_opacity = self._tbtn(topbar, "◐ 투명도", lambda: self.open_opacity_menu(self.bt_opacity), side="right")
+        self.bt_acc = self._tbtn(topbar, "", self.open_account, side="right")
+        self._paint_acc_btn()
         self._draggable(topbar)
         tk.Frame(outer, bg=LINE, height=1).grid(row=1, column=0, sticky="ew", pady=(4, 0))
 
@@ -899,16 +900,17 @@ class App:
         m.add_command(label="프로그램 데이터 폴더 열기", command=lambda: self._open(DATA))
         m.add_command(label="사냥 기록 파일 열기 (저장·초기화 기록)", command=lambda: self._open(P_LOG) if os.path.exists(P_LOG)
                       else self.notice("아직 저장한 사냥 기록이 없어요", ms=4000))
-        m.add_command(label="계정 (로그인 · 기록 가져오기)…", command=self.open_account)
         m.add_command(label="다른 폴더의 기록 가져오기 (예전 달력 등)…", command=self.import_old_data)
         m.add_command(label="사냥 리포트 폴더 열기", command=lambda: (os.makedirs(os.path.join(DATA, "리포트"), exist_ok=True),
                                                                    self._open(os.path.join(DATA, "리포트"))))
         m.add_command(label="전투 감지 설정…", command=self.open_detect_settings)
         m.add_command(label="전리품 인식 설정…", command=self.open_ocr_settings)
         m.add_command(label="현재 영역을 기본값 파일로 저장 (배포용)", command=self.export_defaults)
-        m.add_command(label="단축키 설정…", command=self.open_hotkey_settings)
         m.add_command(label="단축키 안내", command=self.show_help)
         m.add_separator()
+        self.var_bag = tk.BooleanVar(value=bool(self.settings.get("bag_price", True)))
+        m.add_checkbutton(label="가방 시세 (가방 아이템에 마우스를 올리면 육의전 가격)", variable=self.var_bag,
+                          command=lambda: self.toggle_bag_price(self.var_bag.get()))
         self.var_auto_up = tk.BooleanVar(value=bool(self.settings.get("auto_update", True)))
         m.add_checkbutton(label="자동 업데이트 (프로그램·시세표)", variable=self.var_auto_up,
                           command=lambda: (self.settings.__setitem__("auto_update", self.var_auto_up.get()),
@@ -1333,6 +1335,20 @@ class App:
             except Exception:
                 pass
 
+    def _paint_acc_btn(self):
+        """오른쪽 위 계정 버튼: 로그인 안 됨 → '로그인', 로그인 → 이메일 앞부분"""
+        b = getattr(self, "bt_acc", None)
+        if not b:
+            return
+        c = self.settings.get("cloud") or {}
+        if c.get("refresh_token"):
+            name = (c.get("email") or "계정").split("@")[0][:10]
+            b.config(text=f"● {name}", fg=GOLD)
+            b._fg = GOLD
+        else:
+            b.config(text="로그인", fg=SUB)
+            b._fg = SUB
+
     def open_account(self):
         """계정 창: 가입 / 로그인 / 기록 가져오기 / 올리기 / 로그아웃"""
         import cloud
@@ -1372,6 +1388,7 @@ class App:
             threading.Thread(target=work, daemon=True).start()
 
         def draw():
+            self._paint_acc_btn()
             for ch in body.winfo_children():
                 ch.destroy()
             if not cloud.configured(c.cfg):
@@ -1845,12 +1862,11 @@ class App:
 
     # ------------------------------------------------------------ 가방 시세: 아이템에 마우스를 올리면 커서 옆에 육의전·상재 가격
     def _paint_bag_btn(self):
-        on = bool(self.settings.get("bag_price", True))
-        self.bt_bag.config(text=("☑ 가방 시세" if on else "☐ 가방 시세"), fg=(TEXT if on else SUB))
-        self.bt_bag._fg = TEXT if on else SUB
+        if getattr(self, "var_bag", None) is not None:   # 설정 메뉴의 체크 표시
+            self.var_bag.set(bool(self.settings.get("bag_price", True)))
 
-    def toggle_bag_price(self):
-        self.settings["bag_price"] = not self.settings.get("bag_price", True)
+    def toggle_bag_price(self, on=None):
+        self.settings["bag_price"] = (not self.settings.get("bag_price", True)) if on is None else bool(on)
         self.save_settings()
         self._paint_bag_btn()
         if not self.settings["bag_price"]:
