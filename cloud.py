@@ -18,8 +18,8 @@ import urllib.error
 import urllib.request
 
 # 프로젝트 주소 · 공개 키(publishable 'sb_publishable_…' 또는 예전 anon 'eyJ…') — 프로그램에 들어가는 공개용 값 (비밀 키 아님)
-SUPABASE_URL = ""
-SUPABASE_ANON = ""
+SUPABASE_URL = "https://ddasialnjwrbwngnoqda.supabase.co"
+SUPABASE_ANON = "sb_publishable_ll23O4OAsokcVU6ny4_Jbw_GF3BbS96"
 
 SETUP_SQL = """
 create table if not exists public.hunt_data (
@@ -32,6 +32,7 @@ alter table public.hunt_data enable row level security;
 create policy "own row select" on public.hunt_data for select using (auth.uid() = user_id);
 create policy "own row insert" on public.hunt_data for insert with check (auth.uid() = user_id);
 create policy "own row update" on public.hunt_data for update using (auth.uid() = user_id) with check (auth.uid() = user_id);
+grant select, insert, update on public.hunt_data to authenticated;
 """
 
 DEVICE = socket.gethostname() or "PC"
