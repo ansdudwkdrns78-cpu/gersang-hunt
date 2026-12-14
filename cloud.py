@@ -17,7 +17,7 @@ import time
 import urllib.error
 import urllib.request
 
-# 프로젝트 주소 · 공개 키(anon key) — 프로그램에 들어가는 공개용 값 (비밀 키 아님)
+# 프로젝트 주소 · 공개 키(publishable 'sb_publishable_…' 또는 예전 anon 'eyJ…') — 프로그램에 들어가는 공개용 값 (비밀 키 아님)
 SUPABASE_URL = ""
 SUPABASE_ANON = ""
 
@@ -54,7 +54,10 @@ def endpoint(cfg=None):
 
 def _req(method, url, key, body=None, token=None, extra=None, timeout=20):
     h = {"apikey": key, "Content-Type": "application/json", "Accept": "application/json"}
-    h["Authorization"] = "Bearer " + (token or key)
+    if token:                                    # 로그인 토큰이 있을 때만 (새 'publishable' 키는 Bearer 로 보내면 안 됨)
+        h["Authorization"] = "Bearer " + token
+    elif key.startswith("eyJ"):                  # 예전 anon 키(JWT)는 Bearer 로 같이 보내도 됨
+        h["Authorization"] = "Bearer " + key
     if extra:
         h.update(extra)
     data = json.dumps(body).encode("utf-8") if body is not None else None
