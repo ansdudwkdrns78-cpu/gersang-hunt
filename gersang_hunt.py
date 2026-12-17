@@ -360,6 +360,7 @@ class App:
             self.db.save()
         self.yuk_live = {}                  # 육의전 실시간 최저가 {이름: (가격, "HH:MM")}
         self.ledger = DailyLedger(P_DAILY)
+        self.cloud_others = load_json(os.path.join(DATA, "cloud_others.json"), {}) or {}   # 같은 계정 다른 PC 몫
         self._alive_h = {}                  # 클라별로 마지막으로 본 거상 창 (꺼지면 그날 수익 기입)
         self.wins = WindowRegistry(self.settings.setdefault("windows", {}),
                                    self.settings.get("game_exe") or self.defaults.get("game_exe", ""))
@@ -1287,6 +1288,7 @@ class App:
         import cloud
         got = cloud.merge_into(DATA, self.settings, self.db, data)
         self.ledger = DailyLedger(P_DAILY)
+        self._set_others(data)
         self.save_settings()
         self._prices_changed()
         parts = [f"달력 {got['days']}일", f"사냥 기록 {got['logs']}줄", f"시세 {got['prices']}개", f"배운 그림 {got['icons']}개"]
@@ -1301,7 +1303,8 @@ class App:
 
         def work():
             try:
-                c.push(cloud.pack(DATA, self.settings, self.db))
+                d = c.sync(cloud.pack(DATA, self.settings, self.db))
+                self.root.after(0, lambda: self._set_others(d))
                 self.settings["cloud"]["last_push"] = time.strftime("%m/%d %H:%M")
             except Exception as ex:
                 self.settings["cloud"]["last_error"] = str(ex)
@@ -1332,6 +1335,29 @@ class App:
             time.sleep(180)
             try:
                 self.cloud_push()
+            except Exception:
+                pass
+
+    def day_sum(self, day):
+        """달력 하루 합계 = 이 PC + 같은 계정의 다른 PC들 → (합계, [(PC이름, 금액)])"""
+        d = self.ledger.days.get(day) or {}
+        total = int(d.get("total", 0) or 0)
+        parts = []
+        for dev, days in (getattr(self, "cloud_others", None) or {}).items():
+            v = int(((days or {}).get(day) or {}).get("total", 0) or 0)
+            if v:
+                parts.append((dev, v))
+                total += v
+        return total, parts
+
+    def _set_others(self, data):
+        """서버 기록에서 다른 PC 몫을 꺼내 저장(꺼진 상태에서도 달력에 보이게) + 달력 새로 그리기"""
+        import cloud
+        self.cloud_others = cloud.others_of(data)
+        save_json(os.path.join(DATA, "cloud_others.json"), self.cloud_others)
+        if getattr(self, "_cal_draw", None):
+            try:
+                self._cal_draw()
             except Exception:
                 pass
 
@@ -1441,7 +1467,8 @@ class App:
                 msg.config(text=self._cloud_apply(data) if data else "계정에 아직 기록이 없어요", fg=GOLD)
 
             def push():
-                c.push(cloud.pack(DATA, self.settings, self.db))
+                d = c.sync(cloud.pack(DATA, self.settings, self.db))
+                self.root.after(0, lambda: self._set_others(d))
                 c.cfg["last_push"] = time.strftime("%m/%d %H:%M")
                 return "이 PC 기록을 계정에 올렸어요"
             self._btn(row, "기록 가져오기", lambda: run(pull, after=pulled), pack=False).pack(side="left", padx=(0, 6))
@@ -2539,9 +2566,16 @@ class App:
 
         def info(day):
             d = self.ledger.days.get(day)
-            if not d:
+            total, parts = self.day_sum(day)
+            if not d and not parts:
                 return f"{day}  ·  기록 없음"
-            t = f"{day}  ·  수익 {int(d.get('total', 0)):,}원"
+            if parts:                                     # 같은 계정의 다른 PC 몫까지 합계
+                mine = int((d or {}).get("total", 0))
+                t = f"{day}  ·  합계 {total:,}원  (이 PC {fmt_money_short(mine)}" + "".join(
+                    f" + {dev} {fmt_money_short(v)}" for dev, v in parts) + ")"
+                d = d or {}
+            else:
+                t = f"{day}  ·  수익 {int(d.get('total', 0)):,}원"
             if d.get("sang") or d.get("yuk"):
                 t += f"  (상재 {fmt_money_short(d.get('sang', 0))} · 육의전 {fmt_money_short(d.get('yuk', 0))})"
             if d.get("secs"):
@@ -2611,8 +2645,9 @@ class App:
                 dt = weeks[r][k]
                 day = dt.isoformat()
                 inside = dt.month == m
-                d = self.ledger.days.get(day)
-                total = int(d.get("total", 0)) if d else 0
+                d0 = self.ledger.days.get(day)
+                total, parts = self.day_sum(day)
+                d = d0 or ({"total": total} if parts else None)   # 이 PC 기록이 없어도 다른 PC 몫이 있으면 표시
                 if inside and d:
                     month_total += total
                     days_n += 1
@@ -2629,6 +2664,9 @@ class App:
                     pls = d.get("places") or []
                     cv.create_text(CW / 2, CH / 2 + (2 if pls else 7), text=fmt_money_short(total), fill=GOLD,
                                    font=F(11, True))
+                    if parts:                             # 다른 PC 몫이 합쳐진 날
+                        cv.create_text(5, CH - 4, text=f"PC {len(parts) + (1 if d0 else 0)}대", anchor="sw",
+                                       fill=YUK, font=F(7))
                     if pls:                               # 사냥터(대표 몬스터)
                         ptxt = pls[0] if len(pls) == 1 else f"{pls[0]} 외 {len(pls) - 1}"
                         if len(ptxt) > 9:

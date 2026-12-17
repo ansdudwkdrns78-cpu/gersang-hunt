@@ -36,6 +36,8 @@ grant select, insert, update on public.hunt_data to authenticated;
 """
 
 DEVICE = socket.gethostname() or "PC"
+# 이 날부터는 PC마다 따로 올리고 달력에서 '합계'로 보여 줌 (그 전 날짜는 예전처럼 한 기록으로 합쳐 둔 값)
+SPLIT_FROM = "2026-12-18"
 
 
 class CloudError(Exception):
@@ -93,6 +95,15 @@ def _ko(msg, code):
     if "rate limit" in m:
         return "요청이 너무 많아요 — 잠시 뒤 다시 해 주세요"
     return f"{msg} (HTTP {code})"
+
+
+def others_of(cloud_data):
+    """서버 기록에서 다른 PC들의 날짜별 수익 → {PC이름: {날짜: {...}}}"""
+    out = {}
+    for dev, sec in ((cloud_data or {}).get("devices") or {}).items():
+        if dev != DEVICE and isinstance(sec, dict):
+            out[dev] = {d: v for d, v in (sec.get("daily") or {}).items() if d >= SPLIT_FROM}
+    return out
 
 
 class Cloud:
@@ -167,6 +178,23 @@ class Cloud:
         r = rows[0]
         return r.get("data") or {}, r.get("device") or "", _ts(r.get("updated_at"))
 
+    def sync(self, packed):
+        """서버 기록을 읽어 이 PC 몫만 바꿔서 올림 (다른 PC 몫은 그대로) → 올린 뒤의 전체 기록"""
+        cur, _, _ = self.fetch()
+        cur = dict(cur or {})
+        mine = packed.pop("mine", {})
+        legacy = dict(cur.get("daily") or {})
+        for d, v in (packed.get("daily") or {}).items():          # 예전 기록: 같은 날은 큰 쪽
+            if d not in legacy or int((v or {}).get("total", 0) or 0) > int((legacy[d] or {}).get("total", 0) or 0):
+                legacy[d] = v
+        cur.update(packed)
+        cur["daily"] = legacy
+        devs = dict(cur.get("devices") or {})
+        devs[DEVICE] = {"daily": mine, "updated": time.time()}
+        cur["devices"] = devs
+        self.push(cur)
+        return cur
+
     def push(self, data):
         url, key = self._ep()
         tok = self._token()
@@ -198,9 +226,11 @@ def pack(data_dir, settings, db):
             return default
     out = {"v": 1, "saved": time.time(), "device": DEVICE}
     try:
-        out["daily"] = json.loads(rd(os.path.join(data_dir, "daily_profit.json"), "{}") or "{}")
+        daily = json.loads(rd(os.path.join(data_dir, "daily_profit.json"), "{}") or "{}")
     except Exception:
-        out["daily"] = {}
+        daily = {}
+    out["daily"] = {d: v for d, v in daily.items() if d < SPLIT_FROM and d != "_pending"}   # 예전 기록(공용)
+    out["mine"] = {d: v for d, v in daily.items() if SPLIT_FROM <= d and d != "_pending"}  # 이 PC 몫
     out["log"] = rd(os.path.join(data_dir, "hunt_log.csv"), "")
     out["prices"] = {n: {"price": v.get("price", 0), "kind": v.get("kind", ""), "sang": v.get("sang", 0)}
                      for n, v in db.items.items() if v.get("user")}            # 직접 고친 시세만
@@ -232,11 +262,7 @@ def merge_into(data_dir, settings, db, cloud_data):
     except Exception:
         mine = {}
     for day, v in (cloud_data.get("daily") or {}).items():
-        if day == "_pending" and isinstance(v, dict):
-            mp = mine.setdefault("_pending", {})
-            for k, x in v.items():
-                if int(x or 0) > int(mp.get(k, 0) or 0):
-                    mp[k] = x
+        if day == "_pending" or day >= SPLIT_FROM:      # 이 날부터는 PC별로 따로 (달력에서 합계로 보여 줌)
             continue
         cur = mine.get(day)
         if cur is None or (isinstance(v, dict) and isinstance(cur, dict)
