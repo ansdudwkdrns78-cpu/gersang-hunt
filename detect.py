@@ -297,6 +297,25 @@ def window_pid(hwnd):
     return pid.value
 
 
+def _pid_alive(pid):
+    """그 프로세스가 아직 살아 있는지"""
+    g = _init_w32()
+    if not g or not pid:
+        return False
+    ctypes, wt, u, k = g
+    try:
+        k.OpenProcess.restype = wt.HANDLE
+        h = k.OpenProcess(0x1000, False, int(pid))          # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = wt.DWORD()
+        ok = k.GetExitCodeProcess(h, ctypes.byref(code))
+        k.CloseHandle(h)
+        return bool(ok) and code.value == 259               # STILL_ACTIVE
+    except Exception:
+        return False
+
+
 def window_exe(hwnd):
     g = _init_w32()
     if not g:
@@ -403,7 +422,7 @@ class WindowRegistry:
     def bind(self, i, hwnd):
         c = client_rect(hwnd)
         self.cfg[str(i)] = {"hwnd": int(hwnd), "exe": window_exe(hwnd), "title": window_title(hwnd),
-                            "last": [c[0], c[1]] if c else [0, 0]}
+                            "pid": window_pid(hwnd), "last": [c[0], c[1]] if c else [0, 0]}
         # 다른 클라가 같은 창에 연결돼 있었으면 그쪽은 다음에 다시 찾게 함
         for k, v in self.cfg.items():
             if k != str(i) and v.get("hwnd") == int(hwnd):
@@ -412,29 +431,53 @@ class WindowRegistry:
     def info(self, i):
         return self.cfg.get(str(i))
 
+    def _used(self, i):
+        """다른 클라가 쓰는 창 핸들·프로세스 번호"""
+        hs, ps = set(), set()
+        for k, v in self.cfg.items():
+            if k != str(i) and isinstance(v, dict):
+                if v.get("hwnd"):
+                    hs.add(v.get("hwnd"))
+                if v.get("pid") and v.get("hwnd"):
+                    ps.add(v.get("pid"))
+        return hs, ps
+
     def resolve(self, i):
-        """클라 i의 창 핸들 (없으면 0)"""
+        """클라 i의 창 핸들 (없으면 0).
+        창은 '프로세스 번호(pid)'로 묶어 둠 → 창 위치를 옮겨도·잠깐 확인이 실패해도 1번·2번 클라 창이 서로 바뀌지 않음.
+        게임을 다시 켜서 pid가 바뀐 경우에만 예전 위치와 가장 가까운 창으로 다시 연결"""
         import time
         c = self.cfg.get(str(i))
         if not c or not c.get("exe"):
             return self._auto_bind(i)
         h = c.get("hwnd") or 0
-        if h and client_rect(h) is not None and window_exe(h) == c["exe"]:
-            return h
-        if client_rect(h) is None and h and window_exe(h) == c["exe"]:
-            return 0                                  # 최소화 상태: 재연결하지 않고 대기
+        pid = c.get("pid") or 0
+        if h and window_alive(h):
+            hp = window_pid(h)
+            if not pid and hp:
+                c["pid"] = pid = hp                    # 예전 설정(pid 없음) → 지금 창의 pid 기억
+            if not pid or hp == pid:
+                return h if client_rect(h) is not None else 0   # 최소화면 0 (재연결하지 않고 대기)
         now = time.monotonic()
         if now - self._retry.get(i, 0) < 3:           # 창 찾기는 3초에 한 번만
             return 0
         self._retry[i] = now
-        used = {v.get("hwnd") for k, v in self.cfg.items() if k != str(i)}
-        cands = [w for w in list_windows(c["exe"]) if w not in used and client_rect(w)]
+        used_h, used_p = self._used(i)
+        wins = [w for w in list_windows(c["exe"]) if w not in used_h and client_rect(w)]
+        same = [w for w in wins if pid and window_pid(w) == pid]
+        if same:                                      # 같은 게임(프로세스)의 다른 창 → 그 창으로
+            c["hwnd"] = same[0]
+            return same[0]
+        if pid and _pid_alive(pid):                   # 게임은 살아 있는데 창이 잠깐 안 보임 → 기다림
+            return 0
+        cands = [w for w in wins if window_pid(w) not in used_p]
         if not cands:
             c["hwnd"] = 0
             return 0
         lx, ly = c.get("last") or (0, 0)
         best = min(cands, key=lambda w: (client_rect(w)[0] - lx) ** 2 + (client_rect(w)[1] - ly) ** 2)
         c["hwnd"] = best
+        c["pid"] = window_pid(best)
         return best
 
     def _auto_bind(self, i):
@@ -446,8 +489,9 @@ class WindowRegistry:
         if now - self._retry.get(("auto", i), 0) < 3:
             return 0
         self._retry[("auto", i)] = now
-        used = {v.get("hwnd") for k, v in self.cfg.items() if k != str(i)}
-        cands = [w for w in list_windows(self.default_exe) if w not in used and client_rect(w)]
+        used_h, used_p = self._used(i)
+        cands = [w for w in list_windows(self.default_exe)
+                 if w not in used_h and window_pid(w) not in used_p and client_rect(w)]
         if not cands:
             return 0
         best = min(cands, key=lambda w: (client_rect(w)[0], client_rect(w)[1]))
