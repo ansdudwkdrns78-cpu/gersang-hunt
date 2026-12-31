@@ -389,6 +389,31 @@ def list_windows(exe):
     return out
 
 
+def list_windows_titled(title):
+    """제목이 정확히 같은 보이는 최상위 창 (게임 프로그램 이름을 못 읽을 때 대신 쓰는 방법)"""
+    g = _init_w32()
+    if not g or not title:
+        return []
+    ctypes, wt, u, k = g
+    out = []
+    proto = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+    def cb(h, _):
+        if u.IsWindowVisible(h) and window_title(h) == title:
+            out.append(_hv(h))
+        return True
+    u.EnumWindows(proto(cb), 0)
+    return out
+
+
+def game_window_report(exe, title="Gersang"):
+    """진단용: 화면에 있는 거상 창들 (핸들, pid, 프로그램 이름 읽기 결과, 크기)"""
+    rows = []
+    for h in set(list_windows(exe)) | set(list_windows_titled(title)):
+        rows.append(f"창{h} pid{window_pid(h)} exe='{window_exe(h)}' 제목='{window_title(h)}' 영역={client_rect(h)}")
+    return rows or ["거상 창을 하나도 못 찾음"]
+
+
 def to_relative(abs_rect, client):
     """화면 좌표 영역 → 창 기준 상대 영역 (창 밖으로 나간 부분은 잘라냄). 겹치는 부분이 없으면 None"""
     x, y, w, h = abs_rect
@@ -463,7 +488,10 @@ class WindowRegistry:
             return 0
         self._retry[i] = now
         used_h, used_p = self._used(i)
-        wins = [w for w in list_windows(c["exe"]) if w not in used_h and client_rect(w)]
+        found = list_windows(c["exe"])
+        if not found and c.get("title"):              # 프로그램 이름을 못 읽는 경우(보안 프로그램 등) → 창 제목으로
+            found = list_windows_titled(c["title"])
+        wins = [w for w in found if w not in used_h and client_rect(w)]
         same = [w for w in wins if pid and window_pid(w) == pid]
         if same:                                      # 같은 게임(프로세스)의 다른 창 → 그 창으로
             c["hwnd"] = same[0]
@@ -490,8 +518,8 @@ class WindowRegistry:
             return 0
         self._retry[("auto", i)] = now
         used_h, used_p = self._used(i)
-        cands = [w for w in list_windows(self.default_exe)
-                 if w not in used_h and window_pid(w) not in used_p and client_rect(w)]
+        found = list_windows(self.default_exe) or list_windows_titled("Gersang")
+        cands = [w for w in found if w not in used_h and window_pid(w) not in used_p and client_rect(w)]
         if not cands:
             return 0
         best = min(cands, key=lambda w: (client_rect(w)[0], client_rect(w)[1]))

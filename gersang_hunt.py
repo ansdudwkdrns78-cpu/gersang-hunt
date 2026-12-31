@@ -2470,6 +2470,54 @@ class App:
                 self.notice(f"리포트 저장 실패: {ex}", ms=6000)
         r.after(150, shot)                               # 버튼 눌림 표시가 사라진 뒤 캡처
 
+    def _diag_ok(self, i, h):
+        """창은 찾았을 때: 10분에 한 번 화면을 제대로 받아오는지(검은 화면 등) 인식 기록에 남김"""
+        try:
+            now = time.monotonic()
+            d = self.__dict__.setdefault("_diag_ok_at", {})
+            if now - d.get(i, -1e9) < 600:
+                return
+            d[i] = now
+            from detect import client_rect, grab_window, region_visible, window_pid, window_exe
+            cl = client_rect(h)
+            if not cl:
+                self.ocr_debug(i, f"  [창 진단] 창{h} 최소화 상태")
+                return
+            x, y, w, hh = cl
+            bw, bh = min(400, w), min(200, hh)
+            bx, by = x + (w - bw) // 2, y + (hh - bh) // 2
+            raw = grab_window(h, bx, by, bw, bh)
+            if raw:
+                smp = raw[1::16]                              # 픽셀 4개마다 G 값
+                mean = sum(smp) / max(1, len(smp))            # 대충 밝기 (0이면 검은 화면)
+                mx = max(smp) if smp else 0
+                shot = f"밝기 평균{mean:.0f} 최대{mx}"
+            else:
+                shot = "화면 받기 실패"
+            self.ocr_debug(i, f"  [창 진단] 연결 OK 창{h} pid{window_pid(h)} exe='{window_exe(h)}' 영역={cl} "
+                              f"보임={region_visible(h, x, y, w, hh)} {shot}")
+        except Exception as ex:
+            self.ocr_debug(i, f"  [창 진단] 오류 {ex}")
+
+    def _diag_missing(self, i):
+        """클라 창을 1분 넘게 못 찾으면 인식 기록에 원인 진단을 남김 (10분에 한 번)"""
+        try:
+            from detect import game_window_report
+            ms = self.__dict__.setdefault("_miss_since", {})
+            now = time.monotonic()
+            t0 = ms.setdefault(i, now)
+            last = self.__dict__.setdefault("_diag_at", {}).get(i, 0)
+            if now - t0 < 60 or now - last < 600:
+                return
+            self._diag_at[i] = now
+            info = self.wins.info(i) or {}
+            self.ocr_debug(i, f"  [창 진단] 클라 {i + 1} 거상 창을 못 찾는 중 · 연결 정보 hwnd={info.get('hwnd')} "
+                              f"pid={info.get('pid')} exe={info.get('exe')} 제목={info.get('title')}")
+            for row in game_window_report(info.get("exe") or self.wins.default_exe or "gersang.exe"):
+                self.ocr_debug(i, "  [창 진단] " + row)
+        except Exception as ex:
+            print("diag:", ex)
+
     def check_game_exit(self):
         """거상 창이 닫히면(접속 종료) 그 클라의 수익을 오늘 달력에 기입 + 사냥 기록에 저장하고 초기화
         (거상을 다시 켜면 0부터 새로 측정)"""
@@ -2477,7 +2525,10 @@ class App:
             h = self.wins.resolve(i)
             if h:
                 self._alive_h[i] = h
+                self._miss_since = {k: v for k, v in getattr(self, "_miss_since", {}).items() if k != i}
+                self._diag_ok(i, h)
                 continue
+            self._diag_missing(i)
             old = self._alive_h.get(i)
             if old and not window_alive(old):
                 del self._alive_h[i]
