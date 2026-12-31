@@ -482,6 +482,7 @@ class WindowRegistry:
             if not pid and hp:
                 c["pid"] = pid = hp                    # 예전 설정(pid 없음) → 지금 창의 pid 기억
             if not pid or hp == pid:
+                self.__dict__.get("_wait_since", {}).pop(i, None)
                 return h if client_rect(h) is not None else 0   # 최소화면 0 (재연결하지 않고 대기)
         now = time.monotonic()
         if now - self._retry.get(i, 0) < 3:           # 창 찾기는 3초에 한 번만
@@ -494,10 +495,16 @@ class WindowRegistry:
         wins = [w for w in found if w not in used_h and client_rect(w)]
         same = [w for w in wins if pid and window_pid(w) == pid]
         if same:                                      # 같은 게임(프로세스)의 다른 창 → 그 창으로
+            self.__dict__.get("_wait_since", {}).pop(i, None)
             c["hwnd"] = same[0]
             return same[0]
-        if pid and _pid_alive(pid):                   # 게임은 살아 있는데 창이 잠깐 안 보임 → 기다림
-            return 0
+        if pid and _pid_alive(pid):                   # 게임은 살아 있는데 창이 잠깐 안 보임 → 잠깐만 기다림
+            ws = self.__dict__.setdefault("_wait_since", {})
+            t0 = ws.setdefault(i, now)
+            free = [w for w in wins if window_pid(w) not in used_p]
+            if now - t0 < 10 or not free:             # 10초 넘게 창이 없고, 새 거상 창이 있으면 그 창으로 다시 연결
+                return 0                              # (예전 게임 프로세스가 창 없이 남아 있는 경우)
+        self.__dict__.get("_wait_since", {}).pop(i, None)
         cands = [w for w in wins if window_pid(w) not in used_p]
         if not cands:
             c["hwnd"] = 0
